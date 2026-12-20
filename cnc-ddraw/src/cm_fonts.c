@@ -21,8 +21,9 @@
  *   0x947998         _setjmp3(jmp_buf, 0)
  * The engine reports an error by longjmp to the jmp_buf at mem+0x10; the calls that take &err
  * set it themselves, GetGlyphByIndex does not, so the glyph loop sets it (as T2K_RenderGlyph does).
- * GlyphClass: +0x32 curve type (2 = quadratic), +0x34 contours, +0x36 points, +0x3C end points,
- * +0x40/+0x44 x/y (int16, font units, origin at 0), +0x48 on-curve flags.
+ * GlyphClass: +0x32 curve type (2 = quadratic), +0x34 contours (-1 = composite), +0x36 points,
+ * +0x3C end points, +0x40/+0x44 x/y (int16, font units, origin at 0), +0x48 on-curve flags,
+ * +0x54/+0x58 a composite's component records (int16 words) and their count.
  */
 
 #include <windows.h>
@@ -152,63 +153,191 @@ static const BYTE* table(const BYTE* f, DWORD size, const char* tag, DWORD* len)
     return NULL;
 }
 
-/* one glyph from the engine as a TrueType simple glyph; empty when it has no contours */
-static BOOL glyph(BUF* g, const BYTE* gl, short* xmin, int* maxp, int* maxc)
+/* a glyph's outline in font units, composites resolved: the game's accented letters are
+   composites (TrueType component records, kept by the engine as int16 words at +0x54, their
+   count at +0x58: flags, glyph, offsets, optional scale), so their parts are fetched and placed */
+typedef struct OUTL
 {
+    int nc, np;
+    short ep[MAX_CONTOURS];
+    short x[MAX_POINTS], y[MAX_POINTS];
+    BYTE on[MAX_POINTS];
+} OUTL;
+
+static OUTL g_outl;
+
+#define CF_WORDS     0x0001
+#define CF_XY        0x0002
+#define CF_SCALE     0x0008
+#define CF_MORE      0x0020
+#define CF_XY_SCALE  0x0040
+#define CF_2X2       0x0080
+
+static short round16(double v)
+{
+    v = v < 0 ? v - 0.5 : v + 0.5;
+    return (short)(v < -32768.0 ? -32768 : v > 32767.0 ? 32767 : (int)v);
+}
+
+/* adds glyph gi, mapped by m (x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5), to o */
+static BOOL collect(void* sfnt, int gi, int depth, const double m[6], OUTL* o)
+{
+    WORD aw = 0, ah = 0;
+    BYTE* gl = depth < 6 ? ((GETGLYPH)T2K_GETGLYPH)(sfnt, gi, 0, &aw, &ah) : NULL;
+
+    if (!gl)
+        return FALSE;
+
     int nc = *(const short*)(gl + 0x34), np = *(const short*)(gl + 0x36);
+    BOOL ok = TRUE;
+
+    if (nc > 0 && np > 0)
+    {
+        const short* ep = *(short* const*)(gl + 0x3C);
+        const short* x = *(short* const*)(gl + 0x40);
+        const short* y = *(short* const*)(gl + 0x44);
+        const BYTE* on = *(BYTE* const*)(gl + 0x48);
+
+        ok = *(const short*)(gl + 0x32) == 2 && ep && x && y && on &&
+            o->nc + nc <= MAX_CONTOURS && o->np + np <= MAX_POINTS && ep[nc - 1] == np - 1;
+
+        for (int i = 0, prev = -1; ok && i < nc; i++)
+        {
+            ok = ep[i] > prev && ep[i] < np;
+            prev = ep[i];
+        }
+
+        for (int i = 0; ok && i < nc; i++)
+            o->ep[o->nc + i] = (short)(o->np + ep[i]);
+
+        for (int i = 0; ok && i < np; i++)
+        {
+            o->x[o->np + i] = round16(m[0] * x[i] + m[2] * y[i] + m[4]);
+            o->y[o->np + i] = round16(m[1] * x[i] + m[3] * y[i] + m[5]);
+            o->on[o->np + i] = on[i] & 1;
+        }
+
+        if (ok)
+        {
+            o->nc += nc;
+            o->np += np;
+        }
+    }
+    else if (nc < 0)
+    {
+        short cd[128];
+        const short* src = *(short* const*)(gl + 0x54);
+        long n = *(const long*)(gl + 0x58);
+
+        ok = src && n > 0 && n <= 128;
+
+        if (ok)
+            memcpy(cd, src, n * sizeof(short));
+
+        ((DELGLYPH)T2K_DELGLYPH)(gl);
+        gl = NULL;
+
+        for (int k = 0, more = 1; ok && more; )
+        {
+            if (k + 2 > n)
+                return FALSE;
+
+            int flags = (WORD)cd[k++], comp = (WORD)cd[k++];
+            double dx, dy, t[4] = { 1.0, 0.0, 0.0, 1.0 };
+
+            if (flags & CF_WORDS)
+            {
+                if (k + 2 > n)
+                    return FALSE;
+
+                dx = cd[k++];
+                dy = cd[k++];
+            }
+            else
+            {
+                if (k + 1 > n)
+                    return FALSE;
+
+                dx = (signed char)((WORD)cd[k] >> 8);
+                dy = (signed char)(cd[k] & 0xFF);
+                k++;
+            }
+
+            int ns = (flags & CF_SCALE) ? 1 : (flags & CF_XY_SCALE) ? 2 : (flags & CF_2X2) ? 4 : 0;
+
+            if (k + ns > n || !(flags & CF_XY))   /* placing by matching points: not used by these fonts */
+                return FALSE;
+
+            if (ns == 1)
+                t[0] = t[3] = cd[k] / 16384.0;
+            else if (ns == 2)
+            {
+                t[0] = cd[k] / 16384.0;
+                t[3] = cd[k + 1] / 16384.0;
+            }
+            else if (ns == 4)
+            {
+                for (int j = 0; j < 4; j++)
+                    t[j] = cd[k + j] / 16384.0;
+            }
+
+            k += ns;
+            more = flags & CF_MORE;
+
+            /* m after the component's own transform and offset */
+            double c[6] = {
+                m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1],
+                m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3],
+                m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5] };
+
+            ok = collect(sfnt, comp, depth + 1, c, o);
+        }
+    }
+
+    if (gl)
+        ((DELGLYPH)T2K_DELGLYPH)(gl);
+
+    return ok;
+}
+
+/* an outline as a TrueType simple glyph (empty without contours); its xMin is the side bearing */
+static BOOL emit(BUF* g, const OUTL* o, short* xmin, int* maxp, int* maxc)
+{
+    int nc = o->nc, np = o->np;
 
     *xmin = 0;
 
     if (nc <= 0 || np <= 0)
         return TRUE;
 
-    const short* ep = *(short* const*)(gl + 0x3C);
-    const short* x = *(short* const*)(gl + 0x40);
-    const short* y = *(short* const*)(gl + 0x44);
-    const BYTE* on = *(BYTE* const*)(gl + 0x48);
-
-    if (*(const short*)(gl + 0x32) != 2 || nc > MAX_CONTOURS || np > MAX_POINTS || !ep || !x || !y || !on)
-        return FALSE;
-
-    for (int i = 0, prev = -1; i < nc; i++)
-    {
-        if (ep[i] <= prev || ep[i] >= np)
-            return FALSE;
-
-        prev = ep[i];
-    }
-
-    if (ep[nc - 1] != np - 1)
-        return FALSE;
-
-    int x0 = x[0], y0 = y[0], x1 = x[0], y1 = y[0];
+    int x0 = o->x[0], y0 = o->y[0], x1 = o->x[0], y1 = o->y[0];
 
     for (int i = 1; i < np; i++)
     {
-        if (x[i] < x0) x0 = x[i];
-        if (x[i] > x1) x1 = x[i];
-        if (y[i] < y0) y0 = y[i];
-        if (y[i] > y1) y1 = y[i];
+        if (o->x[i] < x0) x0 = o->x[i];
+        if (o->x[i] > x1) x1 = o->x[i];
+        if (o->y[i] < y0) y0 = o->y[i];
+        if (o->y[i] > y1) y1 = o->y[i];
     }
 
     BOOL ok = put16(g, nc) && put16(g, x0) && put16(g, y0) && put16(g, x1) && put16(g, y1);
 
     for (int i = 0; ok && i < nc; i++)
-        ok = put16(g, ep[i]);
+        ok = put16(g, o->ep[i]);
 
     ok = ok && put16(g, 0);                                  /* no instructions */
 
     for (int i = 0; ok && i < np; i++)
     {
-        BYTE flag = on[i] & 1;                                /* x and y as 16-bit deltas */
+        BYTE flag = o->on[i];                                 /* x and y as 16-bit deltas */
         ok = put(g, &flag, 1);
     }
 
     for (int i = 0; ok && i < np; i++)
-        ok = put16(g, x[i] - (i ? x[i - 1] : 0));
+        ok = put16(g, o->x[i] - (i ? o->x[i - 1] : 0));
 
     for (int i = 0; ok && i < np; i++)
-        ok = put16(g, y[i] - (i ? y[i - 1] : 0));
+        ok = put16(g, o->y[i] - (i ? o->y[i - 1] : 0));
 
     if (np > *maxp) *maxp = np;
     if (nc > *maxc) *maxc = nc;
@@ -278,18 +407,19 @@ static __attribute__((noinline)) BOOL outlines(void* mem, void* sfnt, int ng, in
         return FALSE;
     }
 
+    static const double identity[6] = { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 };
     BOOL ok = TRUE;
 
     for (int i = 0; ok && i < ng; i++)
     {
-        WORD aw = 0, ah = 0;
-        BYTE* gl = ((GETGLYPH)T2K_GETGLYPH)(sfnt, i, 0, &aw, &ah);
         short xmin = 0;
 
-        ok = put32(loca, glyf->n) && gl && glyph(glyf, gl, &xmin, maxpts, maxcont);
+        g_outl.nc = g_outl.np = 0;
 
-        if (gl)
-            ((DELGLYPH)T2K_DELGLYPH)(gl);
+        if (!collect(sfnt, i, 0, identity, &g_outl))
+            g_outl.nc = g_outl.np = 0;                       /* a glyph it can't read stays empty */
+
+        ok = put32(loca, glyf->n) && emit(glyf, &g_outl, &xmin, maxpts, maxcont);
 
         /* the left side bearing is where the outline starts: keeps the origin at 0 */
         if (ok)

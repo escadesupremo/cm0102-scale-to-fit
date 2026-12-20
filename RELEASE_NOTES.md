@@ -1,3 +1,11 @@
+# CM 01/02 Scale To Fit 1.0.1
+
+## Fixed
+
+- **Accented letters in sharp text.** Names such as Magalhães or Hincapié lost their accented letter (é, ã, ñ, ü, Ø and the rest of Latin 1). The game's fonts build these letters from two parts, a base letter and an accent, and 1.0.0 left them out. They are now drawn like every other letter.
+
+Everything else is as in 1.0.0 below.
+
 # CM 01/02 Scale To Fit 1.0.0
 
 The first public release.

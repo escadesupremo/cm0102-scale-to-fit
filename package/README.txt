@@ -1,4 +1,4 @@
-CM 01/02 Scale To Fit 1.0.0
+CM 01/02 Scale To Fit 1.0.1
 ===========================
 
 Championship Manager 01/02 in a window you can resize, with sharp text at

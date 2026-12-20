@@ -3,7 +3,7 @@
 # Needs Python 3 with the zig compiler package:  python -m pip install ziglang
 # (The cnc-ddraw Makefile with i686-w64-mingw32-gcc builds the same ddraw.dll.)
 $ErrorActionPreference = 'Stop'
-$version = '1.0.0'
+$version = '1.0.1'
 $root    = $PSScriptRoot
 $src     = Join-Path $root 'cnc-ddraw'
 $dist    = Join-Path $root 'dist'
