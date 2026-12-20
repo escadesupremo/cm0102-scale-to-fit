@@ -1,0 +1,47 @@
+# CM 01/02 Scale To Fit 1.0.0
+
+The first public release.
+
+## What's in it
+
+- **Resizable window.** The game opens in an 800x600 window. Drag an edge or corner, or click Maximize, and the whole game scales with it, keeping its 4:3 shape. Alt+Enter switches to full screen and back.
+- **Live resize.** The picture follows the window while you drag. Stock cnc-ddraw freezes the picture during a drag and catches up when you let go. Fast drags show no black edges.
+- **Smaller than 800x600.** The window goes down to 320x240 (40%). Set `min_window_scale` in ddraw.ini to change it.
+- **Sharper picture.** Above 800x600 the picture is scaled with AMD FSR 1.0. At exactly 800x600 it is shown pixel for pixel.
+- **Sharp text.** At any size other than 800x600, the game's text is drawn again at the window's own resolution:
+  - body text in the game's own Eras;
+  - title banners in the game's own HandelGothic, with the game's soft drop shadow;
+  - arrow icons in the game's own symbol font;
+  - boxes you type in, cursor included.
+- **The game's own fonts, nothing to install.** At start, the scaler reads every letter's outline from Data\small.t2k and Data\large.t2k through the game's own font engine. It makes TrueType fonts from them in memory, used only inside the game.
+- **Safe fallbacks.**
+  - Text it can't match exactly keeps the game's own pixels, so text is never lost or doubled.
+  - On a game version other than 3.9.68, the scaling still works and sharp text stays off.
+  - Without OpenGL 3, the window still scales, without FSR or sharp text.
+- **Installer.**
+  - Finds the game, or asks for the folder.
+  - Sets Screen Mode to Full and keeps a copy of game.cfg.
+  - Keeps and restores any ddraw.dll that was there before.
+  - Uninstall puts everything back.
+
+## Requirements
+
+- Championship Manager 01/02 3.9.68
+- Windows 10 or 11 (tested on Windows 11)
+- OpenGL 3.0 or newer
+- Administrator rights (the installer asks)
+
+## Not changed
+
+cm0102.exe and your saved games are not touched. The scaler is ddraw.dll, ddraw.ini and a Shaders folder in the game folder.
+
+## Known limits
+
+- The in-game Screen Mode must stay on Full for the window to scale.
+- Maximize and Alt+Enter restart the renderer, which takes about 0.3 s. Dragging is live.
+- With Traditional fonts picked in Game Settings, text is left as the game draws it.
+- Tested with the standard 800x600 game. Executables patched to a higher resolution have not been tested with sharp text.
+
+## Based on
+
+cnc-ddraw 7.1.0.0 (commit 541b5de) by FunkyFr3sh, MIT licence.
