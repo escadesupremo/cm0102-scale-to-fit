@@ -8,9 +8,25 @@ Championship Manager 01/02 in a window you can resize, with sharp text at any si
 - **Sharp text.** At any other size the game's text is drawn again at the window's own resolution, in the game's own fonts (Eras for the text, HandelGothic with its drop shadow for the title banners). It stays crisp instead of being stretched with the picture.
 - **Nothing else to install.** No fonts, no exe patch. cm0102.exe and your saves are not touched.
 
+## Screenshots
+
+The same screen in a maximized window (1505x1129), at 1:1 pixels:
+
+![Stock scaling stretches the game's 800x600 text; Scale To Fit draws it again at the window's resolution](docs/sharp-text.png)
+
+Maximized:
+
+![The squad screen in a maximized window](docs/maximized.png)
+
+And smaller than the game's own 800x600 (here 400x300):
+
+![The player screen in a 400x300 window](docs/small-window.png)
+
+Screenshots are from the free 3.9.68 game with a data update. The background picture was swapped for a plain one.
+
 ## Download and install
 
-1. Download `CM0102-Scale-To-Fit-1.0.0.zip` from [Releases](../../releases) and unpack it anywhere.
+1. Download `CM0102-Scale-To-Fit-1.0.1.zip` from [Releases](../../releases) and unpack it anywhere.
 2. Exit the game.
 3. Double-click `install.cmd` and say Yes to the admin prompt. It finds the game in the usual folders, or asks you to pick the folder with `cm0102.exe`.
 4. Start the game as usual.
