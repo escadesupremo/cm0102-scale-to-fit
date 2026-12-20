@@ -53,6 +53,7 @@ extern PFNGLGETTEXIMAGEPROC glGetTexImage;
 extern PFNGLPIXELSTOREIPROC glPixelStorei;
 extern PFNGLENABLEPROC glEnable;
 extern PFNGLCLEARPROC glClear;
+extern PFNGLFINISHPROC glFinish; /* CM0102 build */
 extern PFNGLCREATEPROGRAMPROC glCreateProgram;
 extern PFNGLDELETEPROGRAMPROC glDeleteProgram;
 extern PFNGLUSEPROGRAMPROC glUseProgram;

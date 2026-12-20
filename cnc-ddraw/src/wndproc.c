@@ -14,6 +14,7 @@
 #include "utils.h"
 #include "debug.h"
 #include "versionhelpers.h"
+#include "render_ogl.h"
 
 
 LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -302,6 +303,49 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         }
         return 0;
     }
+#ifdef CM_LIVE_TRACE
+    case WM_APP + 0x3C1:
+    {
+        /* test builds only: drag the bottom-right corner from client width wParam to lParam at 1200 px/s,
+           in this thread, the way Windows' own sizing loop does it (WM_SIZING, then SetWindowPos) */
+        RECT wr = { 0 }, cr = { 0 };
+        real_GetWindowRect(hWnd, &wr);
+        real_GetClientRect(hWnd, &cr);
+
+        int fw = (wr.right - wr.left) - cr.right;
+        int fh = (wr.bottom - wr.top) - cr.bottom;
+        int from = (int)wParam;
+        int to = (int)lParam;
+
+        LARGE_INTEGER freq, t0, t;
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&t0);
+
+        real_SendMessageA(hWnd, WM_ENTERSIZEMOVE, 0, 0);
+
+        for (;;)
+        {
+            QueryPerformanceCounter(&t);
+
+            double el = (double)(t.QuadPart - t0.QuadPart) / freq.QuadPart;
+            double frac = min(1.0, el * 1200.0 / abs(to - from));
+            int w = (int)round(from + (to - from) * frac);
+            int h = (int)round(w * 3.0 / 4.0);
+
+            RECT rc = { wr.left, wr.top, wr.left + w + fw, wr.top + h + fh };
+            real_SendMessageA(hWnd, WM_SIZING, WMSZ_BOTTOMRIGHT, (LPARAM)&rc);
+            real_SetWindowPos(hWnd, NULL, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+
+            if (frac >= 1.0)
+                break;
+
+            Sleep(1);
+        }
+
+        real_SendMessageA(hWnd, WM_EXITSIZEMOVE, 0, 0);
+        return 0;
+    }
+#endif
     case WM_ENTERSIZEMOVE:
     {
         if (g_config.windowed)
@@ -316,6 +360,10 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         {
             in_size_move = FALSE;
 
+#ifdef CM_LIVE_TRACE
+            ogl_live_trace_dump();
+#endif
+
             if (!g_ddraw.render.thread)
                 dd_SetDisplayMode(0, 0, 0, 0);
         }
@@ -329,7 +377,8 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         {
             if (in_size_move)
             {
-                if (g_ddraw.render.thread)
+                /* CM0102 build: with live resize the renderer keeps drawing while the window is dragged */
+                if (g_ddraw.render.thread && !dd_can_live_resize())
                 {
                     EnterCriticalSection(&g_ddraw.cs);
                     g_ddraw.render.run = FALSE;
@@ -397,6 +446,10 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                 }
 
                 /* enforce minimum window size */
+                int min_w = g_ddraw.width;
+                int min_h = g_ddraw.height;
+                util_get_min_window_size(&min_w, &min_h);
+
                 if (CopyRect(&clientrc, windowrc) &&
                     util_unadjust_window_rect(
                         &clientrc, 
@@ -405,7 +458,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                         real_GetWindowLongA(hWnd, GWL_EXSTYLE)) &&
                     SetRect(&clientrc, 0, 0, clientrc.right - clientrc.left, clientrc.bottom - clientrc.top))
                 {
-                    if (clientrc.right < g_ddraw.width)
+                    if (clientrc.right < min_w)
                     {
                         switch (wParam)
                         {
@@ -415,20 +468,20 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                         case WMSZ_BOTTOM:
                         case WMSZ_TOP:
                         {
-                            windowrc->right += g_ddraw.width - clientrc.right;
+                            windowrc->right += min_w - clientrc.right;
                             break;
                         }
                         case WMSZ_TOPLEFT:
                         case WMSZ_BOTTOMLEFT:
                         case WMSZ_LEFT:
                         {
-                            windowrc->left -= g_ddraw.width - clientrc.right;
+                            windowrc->left -= min_w - clientrc.right;
                             break;
                         }
                         }
                     }
 
-                    if (clientrc.bottom < g_ddraw.height)
+                    if (clientrc.bottom < min_h)
                     {
                         switch (wParam)
                         {
@@ -438,14 +491,14 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                         case WMSZ_RIGHT:
                         case WMSZ_LEFT:
                         {
-                            windowrc->bottom += g_ddraw.height - clientrc.bottom;
+                            windowrc->bottom += min_h - clientrc.bottom;
                             break;
                         }
                         case WMSZ_TOPLEFT:
                         case WMSZ_TOPRIGHT:
                         case WMSZ_TOP:
                         {
-                            windowrc->top -= g_ddraw.height - clientrc.bottom;
+                            windowrc->top -= min_h - clientrc.bottom;
                             break;
                         }
                         }
@@ -466,6 +519,10 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                     g_config.window_rect.bottom = clientrc.bottom - clientrc.top;
                 }
 
+                /* CM0102 build: line the resize up with the desktop compositor (see dd_live_resize_prepare) */
+                if (g_ddraw.render.thread)
+                    dd_live_resize_prepare(g_config.window_rect.right, g_config.window_rect.bottom);
+
                 return TRUE;
             }
         }
@@ -480,6 +537,15 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 
             if (wParam == SIZE_RESTORED)
             {
+                /* CM0102 build: live resize - follow the new client size without restarting the renderer */
+                if (g_ddraw.render.thread &&
+                    !IsMacOS() &&
+                    !IsLinux() &&
+                    (width != g_ddraw.render.width || height != g_ddraw.render.height))
+                {
+                    dd_live_resize(width, height);
+                }
+
                 /* macOS maximize hack */
                 if (in_size_move && g_ddraw.render.thread && IsMacOS())
                 {

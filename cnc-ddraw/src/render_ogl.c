@@ -10,6 +10,10 @@
 #include "render_ogl.h"
 #include "utils.h"
 #include "debug.h"
+#include "hook.h"
+#include "dllmain.h"
+#include "versionhelpers.h"
+#include "cm_text.h"
 
 
 static HGLRC ogl_create_core_context(HDC hdc);
@@ -19,6 +23,7 @@ static void ogl_init_main_program();
 static void ogl_init_shader1_program();
 static void ogl_init_shader2_program();
 static void ogl_render();
+static void ogl_live_resize_apply(int x, int y, int width, int height);
 static BOOL ogl_release_resources();
 static BOOL ogl_texture_upload_test();
 static BOOL ogl_shader_test();
@@ -26,20 +31,142 @@ static void ogl_check_error(const char* stmt);
 
 static OGLRENDERER g_ogl;
 
+/* CM0102 build: in a resizable window the picture is drawn into a child window as big as the largest
+   possible game window. Resizing the game window then only shows more or less of that surface and never
+   resizes it: the driver holds the first frame after a surface resize until the next display refresh,
+   so the desktop would show the new window size with the old, smaller frame (black edges). */
+#define OGL_SURFACE_CLASS "cnc_ddraw_cm_surface"
+
+static LRESULT CALLBACK ogl_surface_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg)
+    {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT; /* mouse input goes to the game window underneath */
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+
+        if (g_ddraw.render.sem)
+            ReleaseSemaphore(g_ddraw.render.sem, 1, NULL);
+
+        return 0;
+    }
+    }
+
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void ogl_destroy_surface_window()
+{
+    if (g_ogl.child_hwnd)
+    {
+        if (g_ogl.child_hdc)
+            ReleaseDC(g_ogl.child_hwnd, g_ogl.child_hdc);
+
+        real_DestroyWindow(g_ogl.child_hwnd);
+    }
+
+    g_ogl.child_hwnd = NULL;
+    g_ogl.child_hdc = NULL;
+    g_ogl.child_w = g_ogl.child_h = 0;
+}
+
+static BOOL ogl_create_surface_window()
+{
+    static BOOL registered;
+
+    if (!registered)
+    {
+        WNDCLASSA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.style = CS_OWNDC;
+        wc.lpfnWndProc = ogl_surface_wndproc;
+        wc.hInstance = g_ddraw_module;
+        wc.lpszClassName = OGL_SURFACE_CLASS;
+
+        registered = RegisterClassA(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+
+        if (!registered)
+            return FALSE;
+    }
+
+    int w = max(real_GetSystemMetrics(SM_CXMAXTRACK), real_GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    int h = max(real_GetSystemMetrics(SM_CYMAXTRACK), real_GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+    if (w <= 0 || h <= 0)
+        return FALSE;
+
+    g_ogl.child_hwnd =
+        real_CreateWindowExA(
+            WS_EX_NOPARENTNOTIFY,
+            OGL_SURFACE_CLASS,
+            NULL,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            0,
+            0,
+            w,
+            h,
+            g_ddraw.hwnd,
+            NULL,
+            g_ddraw_module,
+            NULL);
+
+    if (!g_ogl.child_hwnd)
+        return FALSE;
+
+    g_ogl.child_hdc = GetDC(g_ogl.child_hwnd);
+
+    PIXELFORMATDESCRIPTOR pfd;
+    memset(&pfd, 0, sizeof(PIXELFORMATDESCRIPTOR));
+    pfd.nSize = sizeof(PIXELFORMATDESCRIPTOR);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_DOUBLEBUFFER | PFD_SUPPORT_OPENGL;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = g_ddraw.mode.dmBitsPerPel;
+    pfd.iLayerType = PFD_MAIN_PLANE;
+
+    if (!g_ogl.child_hdc || !SetPixelFormat(g_ogl.child_hdc, ChoosePixelFormat(g_ogl.child_hdc, &pfd), &pfd))
+    {
+        ogl_destroy_surface_window();
+        return FALSE;
+    }
+
+    g_ogl.child_w = w;
+    g_ogl.child_h = h;
+
+    return TRUE;
+}
+
 BOOL ogl_create()
 {
-    if (g_ogl.hwnd == g_ddraw.hwnd && g_ogl.hdc == g_ddraw.render.hdc && g_ogl.context)
+    BOOL want_surface_window = g_config.windowed && !g_config.fullscreen && !g_config.vhack && !IsWine();
+
+    if (g_ogl.hwnd == g_ddraw.hwnd &&
+        g_ogl.render_hdc == g_ddraw.render.hdc &&
+        g_ogl.context &&
+        (g_ogl.child_hwnd != NULL) == want_surface_window)
     {
         return TRUE;
     }
 
     ogl_release();
 
-    g_ogl.context = xwglCreateContext(g_ddraw.render.hdc);
+    HDC hdc = g_ddraw.render.hdc;
+
+    if (want_surface_window && ogl_create_surface_window())
+        hdc = g_ogl.child_hdc;
+
+    g_ogl.context = xwglCreateContext(hdc);
     if (g_ogl.context)
     {
         g_ogl.hwnd = g_ddraw.hwnd;
-        g_ogl.hdc = g_ddraw.render.hdc;
+        g_ogl.hdc = hdc;
+        g_ogl.render_hdc = g_ddraw.render.hdc;
 
         GLenum err = GL_NO_ERROR;
         BOOL made_current = FALSE;
@@ -88,6 +215,7 @@ BOOL ogl_create()
 
     g_ogl.hwnd = NULL;
     g_ogl.hdc = NULL;
+    g_ogl.render_hdc = NULL;
 
     return FALSE;
 }
@@ -96,6 +224,9 @@ DWORD WINAPI ogl_render_main(void)
 {
     Sleep(250);
     g_ogl.got_error = g_ogl.use_opengl = FALSE;
+    g_ogl.live_resize = g_ogl.bypass_at_native = FALSE;
+    g_ogl.direct_vao = 0;
+    g_ogl.live_vp_x = g_ogl.live_vp_y = g_ogl.live_vp_w = g_ogl.live_vp_h = 0;
     GLenum err = GL_NO_ERROR;
     BOOL made_current = FALSE;
 
@@ -110,6 +241,9 @@ DWORD WINAPI ogl_render_main(void)
     if (made_current && (err = glGetError()) == GL_NO_ERROR)
     {
         GL_CHECK(oglu_init());
+
+        /* CM0102 build: a resizable window keeps this renderer while it is resized */
+        g_ogl.live_resize = g_config.windowed && !g_config.fullscreen && !g_config.vhack;
 
         g_ogl.got_error = g_ogl.got_error || (err = glGetError()) != GL_NO_ERROR;
 
@@ -267,7 +401,12 @@ static void ogl_build_programs()
                 strstr(g_config.shader, "xbrz-freescale-multipass.glsl") != NULL ||
                 strstr(g_config.shader, "xbrz-freescale.glsl") != NULL;
 
+            /* CM0102 build: with live resize the window can grow later, so build the upscaler now
+               and skip it while the window is exactly the game size (what a fresh renderer does) */
+            g_ogl.bypass_at_native = is_upscaler && g_ogl.live_resize && !g_config.vhack;
+
             if (!is_upscaler ||
+                g_ogl.live_resize ||
                 g_ddraw.render.viewport.width != g_ddraw.width ||
                 g_ddraw.render.viewport.height != g_ddraw.height ||
                 g_config.vhack)
@@ -282,7 +421,8 @@ static void ogl_build_programs()
                 }
 
                 if (!g_ogl.shader1_program &&
-                    (g_ddraw.render.viewport.width != g_ddraw.width ||
+                    (g_ogl.live_resize ||
+                        g_ddraw.render.viewport.width != g_ddraw.width ||
                         g_ddraw.render.viewport.height != g_ddraw.height ||
                         g_config.vhack))
                 {
@@ -586,6 +726,53 @@ static void ogl_init_main_program()
 
         glBindVertexArray(0);
 
+        if (g_ogl.bypass_at_native && g_ogl.shader1_program)
+        {
+            /* CM0102 build: plain 1:1 draw straight to the window */
+            glGenBuffers(3, g_ogl.direct_vbos);
+
+            glBindBuffer(GL_ARRAY_BUFFER, g_ogl.direct_vbos[0]);
+            static const GLfloat direct_vertex_coord[] = {
+                -1.0f, 1.0f,
+                 1.0f, 1.0f,
+                 1.0f,-1.0f,
+                -1.0f,-1.0f,
+            };
+            glBufferData(GL_ARRAY_BUFFER, sizeof(direct_vertex_coord), direct_vertex_coord, GL_STATIC_DRAW);
+
+            glBindBuffer(GL_ARRAY_BUFFER, g_ogl.direct_vbos[1]);
+            GLfloat direct_tex_coord[] = {
+                0.0f,          0.0f,
+                g_ogl.scale_w, 0.0f,
+                g_ogl.scale_w, g_ogl.scale_h,
+                0.0f,          g_ogl.scale_h,
+            };
+            glBufferData(GL_ARRAY_BUFFER, sizeof(direct_tex_coord), direct_tex_coord, GL_STATIC_DRAW);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+            glGenVertexArrays(1, &g_ogl.direct_vao);
+            glBindVertexArray(g_ogl.direct_vao);
+
+            glBindBuffer(GL_ARRAY_BUFFER, g_ogl.direct_vbos[0]);
+            glVertexAttribPointer(g_ogl.main_vertex_coord_attr_loc, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+            glEnableVertexAttribArray(g_ogl.main_vertex_coord_attr_loc);
+
+            glBindBuffer(GL_ARRAY_BUFFER, g_ogl.direct_vbos[1]);
+            glVertexAttribPointer(g_ogl.main_tex_coord_attr_loc, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+            glEnableVertexAttribArray(g_ogl.main_tex_coord_attr_loc);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ogl.direct_vbos[2]);
+            static const GLushort direct_indices[] =
+            {
+                0, 1, 2,
+                0, 2, 3,
+            };
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(direct_indices), direct_indices, GL_STATIC_DRAW);
+
+            glBindVertexArray(0);
+        }
+
         const float mvp_matrix[16] = {
             1,0,0,0,
             0,1,0,0,
@@ -837,6 +1024,9 @@ static void ogl_init_shader1_program()
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    g_ogl.fbo_tex_width = g_ogl.surface_tex_width;
+    g_ogl.fbo_tex_height = g_ogl.surface_tex_height;
 }
 
 static void ogl_init_shader2_program()
@@ -972,9 +1162,222 @@ static void ogl_init_shader2_program()
         glUniformMatrix4fv(loc, 1, GL_FALSE, mvp_matrix);
 }
 
+static int ogl_tex_dim_w(int w)
+{
+    return w <= 1024 ? 1024 : w <= 2048 ? 2048 : w <= 4096 ? 4096 : w <= 8192 ? 8192 : w;
+}
+
+static int ogl_tex_dim_h(int h)
+{
+    return h <= 512 ? 512 : h <= 1024 ? 1024 : h <= 2048 ? 2048 : h <= 4096 ? 4096 : h <= 8192 ? 8192 : h;
+}
+
+static void ogl_set_uniform2f(GLuint program, const char* name, const char* ruby_name, float x, float y)
+{
+    GLint loc = glGetUniformLocation(program, name);
+    if (loc == -1)
+        loc = glGetUniformLocation(program, ruby_name);
+
+    if (loc != -1)
+    {
+        float v[2] = { x, y };
+        glUniform2fv(loc, 1, v);
+    }
+}
+
+/* CM0102 build: follow a new window size without restarting the renderer.
+   Everything that depends on the output size is set exactly like a fresh renderer of that size would. */
+static void ogl_live_resize_apply(int x, int y, int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        return;
+
+    if (g_ogl.shader1_program && g_ogl.shader2_program && !g_ogl.shader2_upscale)
+    {
+        /* a fresh renderer sizes its textures for max(game, window) (ogl_create_textures) and both
+           passes of a two-pass shader (FSR) depend on that size, so the frame buffers get exactly it */
+        int tex_w = ogl_tex_dim_w(max(g_ddraw.width, width));
+        int tex_h = ogl_tex_dim_h(max(g_ddraw.height, height));
+
+        if (tex_w != g_ogl.fbo_tex_width || tex_h != g_ogl.fbo_tex_height)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                glBindTexture(GL_TEXTURE_2D, g_ogl.frame_buffer_tex_id[i]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tex_w, tex_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+                glBindTexture(GL_TEXTURE_2D, 0);
+
+                glBindFramebuffer(GL_FRAMEBUFFER, g_ogl.frame_buffer_id[i]);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ogl.frame_buffer_tex_id[i], 0);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+
+            g_ogl.fbo_tex_width = tex_w;
+            g_ogl.fbo_tex_height = tex_h;
+        }
+
+        /* pass 1 reads the game frame from frame buffer 0 */
+        float in_w = (float)g_ddraw.width / tex_w;
+        float in_h = (float)g_ddraw.height / tex_h;
+
+        glUseProgram(g_ogl.shader1_program);
+        ogl_set_uniform2f(g_ogl.shader1_program, "OutputSize", "rubyOutputSize", (float)width, (float)height);
+        ogl_set_uniform2f(g_ogl.shader1_program, "TextureSize", "rubyTextureSize", (float)tex_w, (float)tex_h);
+
+        glBindBuffer(GL_ARRAY_BUFFER, g_ogl.shader1_vbos[1]);
+        GLfloat tex_coord1[] = {
+            0.0f,  0.0f,
+            0.0f,  in_h,
+            in_w,  in_h,
+            in_w,  0.0f,
+        };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(tex_coord1), tex_coord1, GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+        /* pass 2 reads the window-sized result of pass 1 from frame buffer 1 */
+        float out_w = (float)width / tex_w;
+        float out_h = (float)height / tex_h;
+
+        glUseProgram(g_ogl.shader2_program);
+        ogl_set_uniform2f(g_ogl.shader2_program, "OutputSize", "rubyOutputSize", (float)width, (float)height);
+        ogl_set_uniform2f(g_ogl.shader2_program, "InputSize", "rubyInputSize", (float)width, (float)height);
+        ogl_set_uniform2f(g_ogl.shader2_program, "TextureSize", "rubyTextureSize", (float)tex_w, (float)tex_h);
+        ogl_set_uniform2f(g_ogl.shader2_program, "PassPrev2TextureSize", "PassPrev2TextureSize", (float)tex_w, (float)tex_h);
+
+        glBindBuffer(GL_ARRAY_BUFFER, g_ogl.shader2_vbos[1]);
+        GLfloat tex_coord2[] = {
+            0.0f,   0.0f,
+            out_w,  0.0f,
+            out_w,  out_h,
+            0.0f,   out_h,
+        };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(tex_coord2), tex_coord2, GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    else if (g_ogl.shader1_program)
+    {
+        /* one-pass shader: its texture size never depends on the window */
+        glUseProgram(g_ogl.shader1_program);
+        ogl_set_uniform2f(g_ogl.shader1_program, "OutputSize", "rubyOutputSize", (float)width, (float)height);
+    }
+
+    if (g_ogl.main_program)
+        glUseProgram(g_ogl.main_program);
+
+    glViewport(x, y + g_ddraw.render.opengl_y_align, width, height);
+}
+
+BOOL ogl_can_live_resize()
+{
+    return g_ogl.use_opengl && g_ogl.live_resize && !g_ogl.shader2_upscale;
+}
+
+/* CM0102 build: a window resize can wait until the frame for the new size has been drawn,
+   so the desktop never shows the new window size with an old (smaller) frame - no black edges */
+static HANDLE g_live_frame_event;
+static volatile LONG g_live_want_w;
+static volatile LONG g_live_want_h;
+static volatile LONG g_live_waiting;
+
+void ogl_live_frame_request(int width, int height)
+{
+    if (!g_live_frame_event)
+        g_live_frame_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+
+    if (!g_live_frame_event)
+        return;
+
+    ResetEvent(g_live_frame_event);
+    InterlockedExchange(&g_live_want_w, width);
+    InterlockedExchange(&g_live_want_h, height);
+    InterlockedExchange(&g_live_waiting, TRUE);
+}
+
+BOOL ogl_live_frame_wait(DWORD timeout)
+{
+    BOOL drawn = g_live_frame_event && WaitForSingleObject(g_live_frame_event, timeout) == WAIT_OBJECT_0;
+    InterlockedExchange(&g_live_waiting, FALSE);
+    return drawn;
+}
+
+#ifdef CM_LIVE_TRACE
+/* test builds only: timestamps of size changes (S), presented frames (P) and compositor waits (F) */
+#include "hook.h"
+
+typedef struct { LONGLONG t; char kind; int w; int h; } LIVE_TRACE_EVENT;
+typedef HRESULT(WINAPI* DWMGETCOMPOSITIONTIMINGINFOPROC)(HWND, DWM_TIMING_INFO*);
+
+static LIVE_TRACE_EVENT g_live_trace[8192];
+static volatile LONG g_live_trace_n;
+
+void ogl_live_trace(char kind, int width, int height)
+{
+    LONG i = InterlockedIncrement(&g_live_trace_n) - 1;
+
+    if (i < 0 || i >= 8192)
+        return;
+
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+
+    g_live_trace[i].t = q.QuadPart;
+    g_live_trace[i].kind = kind;
+    g_live_trace[i].w = width;
+    g_live_trace[i].h = height;
+}
+
+void ogl_live_trace_dump()
+{
+    char path[MAX_PATH] = { 0 };
+
+    if (!GetEnvironmentVariableA("CM_LIVE_TRACE", path, sizeof(path)))
+        return;
+
+    FILE* f = fopen(path, "a");
+
+    if (!f)
+        return;
+
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+
+    DWM_TIMING_INFO ti;
+    memset(&ti, 0, sizeof(ti));
+    ti.cbSize = sizeof(ti);
+
+    HMODULE dwm = real_LoadLibraryA("dwmapi.dll");
+    DWMGETCOMPOSITIONTIMINGINFOPROC get_timing =
+        dwm ? (DWMGETCOMPOSITIONTIMINGINFOPROC)real_GetProcAddress(dwm, "DwmGetCompositionTimingInfo") : NULL;
+
+    if (get_timing)
+        get_timing(NULL, &ti);
+
+    fprintf(f, "freq %lld vblank %llu period %llu\n",
+        (long long)freq.QuadPart, (unsigned long long)ti.qpcVBlank, (unsigned long long)ti.qpcRefreshPeriod);
+
+    LONG n = min(g_live_trace_n, 8192);
+
+    for (LONG i = 0; i < n; i++)
+        fprintf(f, "%c %lld %d %d\n", g_live_trace[i].kind, (long long)g_live_trace[i].t, g_live_trace[i].w, g_live_trace[i].h);
+
+    fprintf(f, "end\n");
+    fclose(f);
+
+    InterlockedExchange(&g_live_trace_n, 0);
+}
+#endif
+
 static void ogl_render()
 {
     BOOL needs_update = FALSE;
+
+    /* CM0102 build: the viewport can change while rendering (live resize), read it once per frame */
+    struct { int width; int height; int x; int y; } vp = {
+        g_ddraw.render.viewport.width,
+        g_ddraw.render.viewport.height,
+        g_ddraw.render.viewport.x,
+        g_ddraw.render.viewport.y };
 
     glViewport(
         g_ddraw.render.viewport.x, 
@@ -1011,11 +1414,27 @@ static void ogl_render()
 
         static int tex_index = 0, pal_index = 0;
 
+#ifdef CM_LIVE_TRACE
+        if (InterlockedCompareExchange(&g_live_waiting, FALSE, FALSE))
+            ogl_live_trace('R', 0, 0);
+#endif
+
         BOOL scale_changed = FALSE;
 
         fpsl_frame_start();
 
         EnterCriticalSection(&g_ddraw.cs);
+
+        vp.width = g_ddraw.render.viewport.width;
+        vp.height = g_ddraw.render.viewport.height;
+        vp.x = g_ddraw.render.viewport.x;
+        /* CM0102 build: the surface window is taller than the game window and GL counts y from its bottom */
+        vp.y = g_ddraw.render.viewport.y + (g_ogl.child_hwnd ? g_ogl.child_h - g_ddraw.render.height : 0);
+
+        /* CM0102 build: sharp text is drawn whenever the game is scaled */
+        BOOL cm_sharp = g_ddraw.bpp == 16 && !g_ddraw.child_window_exists &&
+            (vp.width != g_ddraw.width || vp.height != g_ddraw.height) && cm_text_enabled();
+        BOOL cm_upload = FALSE;
 
         if (g_ddraw.primary && 
             g_ddraw.primary->bpp == g_ddraw.bpp &&
@@ -1063,12 +1482,24 @@ static void ogl_render()
                     g_ddraw.primary->palette->data_bgr);
             }
 
-            if (InterlockedExchange(&g_ddraw.render.surface_updated, FALSE) || g_config.minfps == -2)
+            BOOL cm_force = cm_text_force_upload(cm_sharp);
+
+            if (InterlockedExchange(&g_ddraw.render.surface_updated, FALSE) || g_config.minfps == -2 || cm_force)
             {
                 if (++tex_index >= TEXTURE_COUNT)
                     tex_index = 0;
 
                 glBindTexture(GL_TEXTURE_2D, g_ogl.surface_tex_ids[tex_index]);
+
+                /* CM0102 build: with sharp text the frame is copied now and uploaded after the lock */
+                if (cm_sharp &&
+                    cm_text_capture(g_ddraw.primary->surface, g_ddraw.primary->pitch, g_ddraw.width, g_ddraw.height))
+                {
+                    cm_upload = TRUE;
+                }
+                else
+                {
+                cm_text_mark_plain();
 
                 DWORD row_len = g_ddraw.primary->pitch ? g_ddraw.primary->pitch / g_ddraw.primary->bytes_pp : 0;
 
@@ -1088,6 +1519,7 @@ static void ogl_render()
 
                 if (row_len != g_ddraw.primary->width)
                     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                }
             }
 
             static int error_check_count = 0;
@@ -1127,10 +1559,10 @@ static void ogl_render()
                     else if (needs_update)
                     {
                         glViewport(
-                            g_ddraw.render.viewport.x, 
-                            g_ddraw.render.viewport.y + g_ddraw.render.opengl_y_align,
-                            g_ddraw.render.viewport.width, 
-                            g_ddraw.render.viewport.height);
+                            vp.x, 
+                            vp.y + g_ddraw.render.opengl_y_align,
+                            vp.width, 
+                            vp.height);
 
                         needs_update = FALSE;
                     }
@@ -1143,7 +1575,25 @@ static void ogl_render()
 
         LeaveCriticalSection(&g_ddraw.cs);
 
-        if (g_ddraw.render.viewport.x != 0 || g_ddraw.render.viewport.y != 0)
+        if (cm_upload)
+        {
+            cm_text_upload(
+                g_ogl.surface_tex_ids[tex_index], g_ogl.surface_format, g_ogl.surface_type, vp.width, vp.height);
+        }
+
+        if (g_ogl.live_resize &&
+            (vp.width != g_ogl.live_vp_w || vp.height != g_ogl.live_vp_h ||
+                vp.x != g_ogl.live_vp_x || vp.y != g_ogl.live_vp_y))
+        {
+            ogl_live_resize_apply(vp.x, vp.y, vp.width, vp.height);
+
+            g_ogl.live_vp_w = vp.width;
+            g_ogl.live_vp_h = vp.height;
+            g_ogl.live_vp_x = vp.x;
+            g_ogl.live_vp_y = vp.y;
+        }
+
+        if (vp.x != 0 || vp.y != 0)
         {
             glClear(GL_COLOR_BUFFER_BIT);
         }
@@ -1238,7 +1688,22 @@ static void ogl_render()
             glActiveTexture(GL_TEXTURE0);
         }
 
-        if (g_ogl.shader1_program && g_ogl.shader2_program && g_ogl.main_program)
+        if (g_ogl.direct_vao &&
+            g_ogl.main_program &&
+            vp.width == g_ddraw.width &&
+            vp.height == g_ddraw.height &&
+            !g_ddraw.child_window_exists)
+        {
+            /* CM0102 build: the window is exactly the game size, draw 1:1 without the upscaler */
+            glViewport(vp.x, vp.y + g_ddraw.render.opengl_y_align, vp.width, vp.height);
+
+            glUseProgram(g_ogl.main_program);
+
+            glBindVertexArray(g_ogl.direct_vao);
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
+            glBindVertexArray(0);
+        }
+        else if (g_ogl.shader1_program && g_ogl.shader2_program && g_ogl.main_program)
         {
             static int frames = 0;
             frames++;
@@ -1263,7 +1728,7 @@ static void ogl_render()
 
             if (!g_ogl.shader2_upscale)
             {
-                glViewport(0, 0, g_ddraw.render.viewport.width, g_ddraw.render.viewport.height);
+                glViewport(0, 0, vp.width, vp.height);
             }
 
             glUseProgram(g_ogl.shader1_program);
@@ -1290,10 +1755,10 @@ static void ogl_render()
             else
             {
                 glViewport(
-                    g_ddraw.render.viewport.x,
-                    g_ddraw.render.viewport.y + g_ddraw.render.opengl_y_align,
-                    g_ddraw.render.viewport.width,
-                    g_ddraw.render.viewport.height);
+                    vp.x,
+                    vp.y + g_ddraw.render.opengl_y_align,
+                    vp.width,
+                    vp.height);
             }
 
             glUseProgram(g_ogl.shader2_program);
@@ -1338,10 +1803,10 @@ static void ogl_render()
             else
             {
                 glViewport(
-                    g_ddraw.render.viewport.x, 
-                    g_ddraw.render.viewport.y + g_ddraw.render.opengl_y_align,
-                    g_ddraw.render.viewport.width, 
-                    g_ddraw.render.viewport.height);
+                    vp.x, 
+                    vp.y + g_ddraw.render.opengl_y_align,
+                    vp.width, 
+                    vp.height);
             }
 
             /* apply filter */
@@ -1374,10 +1839,45 @@ static void ogl_render()
             glEnd();
         }
 
+        /* CM0102 build: the game's text again, at window resolution */
+        if (cm_sharp)
+        {
+            cm_text_draw(
+                vp.x, vp.y + g_ddraw.render.opengl_y_align, vp.width, vp.height, g_ddraw.width, g_ddraw.height);
+        }
+
         if (g_ddraw.bnet_active)
             glClear(GL_COLOR_BUFFER_BIT);
 
+#ifdef CM_LIVE_TRACE
+        if (InterlockedCompareExchange(&g_live_waiting, FALSE, FALSE))
+            ogl_live_trace('B', vp.width, vp.height);
+#endif
+
         SwapBuffers(g_ogl.hdc);
+
+#ifdef CM_LIVE_TRACE
+        {
+            static int traced_w, traced_h;
+
+            if (vp.width != traced_w || vp.height != traced_h)
+            {
+                ogl_live_trace('P', vp.width, vp.height);
+                traced_w = vp.width;
+                traced_h = vp.height;
+            }
+        }
+#endif
+
+        /* CM0102 build: a window resize is waiting for this size: the frame is queued for the
+           compositor now (do not wait for the GPU, that would wait for the next display refresh) */
+        if (InterlockedCompareExchange(&g_live_waiting, FALSE, FALSE) &&
+            vp.width == InterlockedCompareExchange(&g_live_want_w, 0, 0) &&
+            vp.height == InterlockedCompareExchange(&g_live_want_h, 0, 0))
+        {
+            InterlockedExchange(&g_live_waiting, FALSE);
+            SetEvent(g_live_frame_event);
+        }
 
         /* Force redraw for GDI games (ClueFinders) */
         if (!g_ddraw.primary)
@@ -1401,6 +1901,8 @@ static void ogl_render()
 
 static BOOL ogl_release_resources()
 {
+    cm_text_gl_release();
+
     glDeleteTextures(TEXTURE_COUNT, g_ogl.surface_tex_ids);
 
     if (g_ddraw.bpp == 8)
@@ -1456,6 +1958,17 @@ static BOOL ogl_release_resources()
         }
     }
 
+    if (g_ogl.direct_vao)
+    {
+        if (glDeleteBuffers)
+            glDeleteBuffers(3, g_ogl.direct_vbos);
+
+        if (glDeleteVertexArrays)
+            glDeleteVertexArrays(1, &g_ogl.direct_vao);
+
+        g_ogl.direct_vao = 0;
+    }
+
     return TRUE;
 }
 
@@ -1470,6 +1983,9 @@ BOOL ogl_release()
         xwglDeleteContext(g_ogl.context);
         g_ogl.context = NULL;
     }
+
+    ogl_destroy_surface_window();
+    g_ogl.render_hdc = NULL;
 
     return TRUE;
 }

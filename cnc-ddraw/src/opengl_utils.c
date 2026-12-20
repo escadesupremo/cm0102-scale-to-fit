@@ -26,6 +26,7 @@ PFNGLGETTEXIMAGEPROC glGetTexImage;
 PFNGLPIXELSTOREIPROC glPixelStorei;
 PFNGLENABLEPROC glEnable;
 PFNGLCLEARPROC glClear;
+PFNGLFINISHPROC glFinish;
 PFNGLBEGINPROC glBegin;
 PFNGLENDPROC glEnd;
 PFNGLTEXCOORD2FPROC glTexCoord2f;
@@ -123,6 +124,7 @@ BOOL oglu_load_dll()
         glPixelStorei = (PFNGLPIXELSTOREIPROC)real_GetProcAddress(g_oglu_hmodule, "glPixelStorei");
         glEnable = (PFNGLENABLEPROC)real_GetProcAddress(g_oglu_hmodule, "glEnable");
         glClear = (PFNGLCLEARPROC)real_GetProcAddress(g_oglu_hmodule, "glClear");
+        glFinish = (PFNGLFINISHPROC)real_GetProcAddress(g_oglu_hmodule, "glFinish");
 
         glBegin = (PFNGLBEGINPROC)real_GetProcAddress(g_oglu_hmodule, "glBegin");
         glEnd = (PFNGLENDPROC)real_GetProcAddress(g_oglu_hmodule, "glEnd");

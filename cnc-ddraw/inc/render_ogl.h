@@ -50,10 +50,32 @@ typedef struct OGLRENDERER
     BOOL use_opengl;
     BOOL filter_bilinear;
     BOOL shader2_upscale;
+    BOOL live_resize;        /* CM0102 build: window size follows the window without a renderer restart */
+    BOOL bypass_at_native;   /* draw 1:1 without the upscaler while the window is exactly the game size */
+    GLuint direct_vbos[3];
+    GLuint direct_vao;
+    int live_vp_x;
+    int live_vp_y;
+    int live_vp_w;
+    int live_vp_h;
+    HWND child_hwnd;         /* CM0102 build: desktop-sized surface window inside the game window */
+    HDC child_hdc;
+    int child_w;
+    int child_h;
+    HDC render_hdc;          /* the game window DC this renderer was created for */
+    int fbo_tex_width;       /* size of both frame buffer textures */
+    int fbo_tex_height;
 } OGLRENDERER;
 
 DWORD WINAPI ogl_render_main(void);
 BOOL ogl_create();
 BOOL ogl_release();
+BOOL ogl_can_live_resize();
+void ogl_live_frame_request(int width, int height);
+BOOL ogl_live_frame_wait(DWORD timeout);
+#ifdef CM_LIVE_TRACE
+void ogl_live_trace(char kind, int width, int height);
+void ogl_live_trace_dump();
+#endif
 
 #endif

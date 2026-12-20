@@ -653,6 +653,188 @@ HRESULT dd_RestoreDisplayMode()
     return DD_OK;
 }
 
+/* viewport, scaling and mouse mapping for the current render size (was part of dd_SetDisplayMode) */
+static void dd_calc_viewport()
+{
+    g_ddraw.render.viewport.width = g_ddraw.render.width;
+    g_ddraw.render.viewport.height = g_ddraw.render.height;
+    g_ddraw.render.viewport.x = 0;
+    g_ddraw.render.viewport.y = 0;
+
+    if (g_config.boxing)
+    {
+        for (int i = 20; i-- > 1;)
+        {
+            if (g_ddraw.width * i <= g_ddraw.render.width && g_ddraw.height * i <= g_ddraw.render.height)
+            {
+                g_ddraw.render.viewport.width = i * g_ddraw.width;
+                g_ddraw.render.viewport.height = i * g_ddraw.height;
+                break;
+            }
+        }
+
+        g_ddraw.render.viewport.y = g_ddraw.render.height / 2 - g_ddraw.render.viewport.height / 2;
+        g_ddraw.render.viewport.x = g_ddraw.render.width / 2 - g_ddraw.render.viewport.width / 2;
+    }
+    else if (g_config.maintas)
+    {
+        double dst_ar;
+        double src_ar = (double)g_ddraw.render.height / g_ddraw.render.width;;
+
+        if (g_config.aspect_ratio[0])
+        {
+            char* e = &g_config.aspect_ratio[0];
+
+            DWORD cx = strtoul(e, &e, 0);
+            DWORD cy = strtoul(e + 1, &e, 0);
+
+            dst_ar = (double)cy / cx;
+        }
+        else
+        {
+            dst_ar = (double)g_ddraw.height / g_ddraw.width;
+        }
+
+        g_ddraw.render.viewport.width = g_ddraw.render.width;
+        g_ddraw.render.viewport.height = (int)round(dst_ar * g_ddraw.render.viewport.width);
+
+        if (src_ar < dst_ar)
+        {
+            g_ddraw.render.viewport.width =
+                (int)round(((double)g_ddraw.render.viewport.width / g_ddraw.render.viewport.height) * g_ddraw.render.height);
+
+            g_ddraw.render.viewport.height = g_ddraw.render.height;
+        }
+
+        g_ddraw.render.viewport.width = min(g_ddraw.render.viewport.width, g_ddraw.render.width);
+        g_ddraw.render.viewport.height = min(g_ddraw.render.viewport.height, g_ddraw.render.height);
+
+        g_ddraw.render.viewport.y = g_ddraw.render.height / 2 - g_ddraw.render.viewport.height / 2;
+        g_ddraw.render.viewport.x = g_ddraw.render.width / 2 - g_ddraw.render.viewport.width / 2;
+    }
+
+    g_ddraw.render.scale_w = ((float)g_ddraw.render.viewport.width / g_ddraw.width);
+    g_ddraw.render.scale_h = ((float)g_ddraw.render.viewport.height / g_ddraw.height);
+    g_ddraw.render.unscale_w = ((float)g_ddraw.width / g_ddraw.render.viewport.width);
+    g_ddraw.render.unscale_h = ((float)g_ddraw.height / g_ddraw.render.viewport.height);
+
+    /* Hack for games that require the cursor to be in the exact center of the screen (Worms 2 / Atlantis) */
+    if (g_config.center_cursor_fix)
+    {
+        g_ddraw.mouse.scale_x = ((float)(g_ddraw.render.viewport.width) / (g_ddraw.width));
+        g_ddraw.mouse.scale_y = ((float)(g_ddraw.render.viewport.height) / (g_ddraw.height));
+        g_ddraw.mouse.unscale_x = ((float)(g_ddraw.width) / (g_ddraw.render.viewport.width));
+        g_ddraw.mouse.unscale_y = ((float)(g_ddraw.height) / (g_ddraw.render.viewport.height));
+    }
+    else
+    {
+        g_ddraw.mouse.scale_x = ((float)(g_ddraw.render.viewport.width - 1) / (g_ddraw.width - 1));
+        g_ddraw.mouse.scale_y = ((float)(g_ddraw.render.viewport.height - 1) / (g_ddraw.height - 1));
+        g_ddraw.mouse.unscale_x = ((float)(g_ddraw.width - 1) / (g_ddraw.render.viewport.width - 1));
+        g_ddraw.mouse.unscale_y = ((float)(g_ddraw.height - 1) / (g_ddraw.render.viewport.height - 1));
+    }
+
+    g_ddraw.mouse.x_adjust = g_ddraw.render.viewport.x;
+    g_ddraw.mouse.y_adjust = g_ddraw.render.viewport.y;
+
+    if (g_config.lock_mouse_top_left)
+    {
+        g_ddraw.mouse.x_adjust = 0;
+        g_ddraw.mouse.y_adjust = 0;
+    }
+
+    g_ddraw.mouse.rc.left = g_ddraw.mouse.x_adjust;
+    g_ddraw.mouse.rc.top = g_ddraw.mouse.y_adjust;
+    g_ddraw.mouse.rc.right = g_ddraw.width + g_ddraw.mouse.x_adjust;
+    g_ddraw.mouse.rc.bottom = g_ddraw.height + g_ddraw.mouse.y_adjust;
+
+    if (g_config.adjmouse)
+    {
+        g_ddraw.mouse.rc.right = g_ddraw.render.viewport.width + g_ddraw.mouse.x_adjust;
+        g_ddraw.mouse.rc.bottom = g_ddraw.render.viewport.height + g_ddraw.mouse.y_adjust;
+    }
+}
+
+BOOL dd_can_live_resize()
+{
+    /* CM0102 build: OpenGL in a normal window can follow a resize without a restart */
+    return g_config.windowed &&
+        !g_config.fullscreen &&
+        !g_ddraw.zoom.enabled &&
+        g_ddraw.width &&
+        g_ddraw.render.thread &&
+        g_ddraw.renderer == ogl_render_main &&
+        !IsWine() &&
+        ogl_can_live_resize();
+}
+
+BOOL dd_live_resize(int width, int height)
+{
+    if (width <= 0 || height <= 0 || !dd_can_live_resize())
+        return FALSE;
+
+    BOOL lock_mouse = g_mouse_locked;
+
+    if (lock_mouse)
+        mouse_unlock();
+
+    EnterCriticalSection(&g_ddraw.cs);
+
+    g_ddraw.render.width = width;
+    g_ddraw.render.height = height;
+    g_ddraw.render.mode.dmPelsWidth = width;
+    g_ddraw.render.mode.dmPelsHeight = height;
+    g_config.window_rect.right = width;
+    g_config.window_rect.bottom = height;
+
+    dd_calc_viewport();
+
+    int vp_w = g_ddraw.render.viewport.width;
+    int vp_h = g_ddraw.render.viewport.height;
+
+    LeaveCriticalSection(&g_ddraw.cs);
+
+    if (lock_mouse)
+        mouse_lock();
+
+#ifdef CM_LIVE_TRACE
+    ogl_live_trace('S', vp_w, vp_h);
+#endif
+
+#ifndef CM_LIVE_NOSYNC
+    ogl_live_frame_request(vp_w, vp_h);
+#endif
+
+    /* draw a frame at the new size even if the game does not draw anything */
+    ReleaseSemaphore(g_ddraw.render.sem, 1, NULL);
+
+#ifndef CM_LIVE_NOSYNC
+    /* and wait for it (a few ms), so it is on screen together with the new window size */
+    ogl_live_frame_wait(50);
+#endif
+
+    return TRUE;
+}
+
+void dd_live_resize_prepare(int width, int height)
+{
+#ifndef CM_LIVE_NOSYNC
+    /* CM0102 build: called from WM_SIZING, right before Windows resizes the window. Waiting for the
+       next desktop composition first gives the frame for the new size a whole refresh interval
+       to get drawn before the compositor shows the window again */
+    if ((width != g_ddraw.render.width || height != g_ddraw.render.height) &&
+        dd_can_live_resize() &&
+        IsWindows8OrGreater())
+    {
+        fpsl_dwm_flush();
+
+#ifdef CM_LIVE_TRACE
+        ogl_live_trace('F', width, height);
+#endif
+    }
+#endif
+}
+
 HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFlags)
 {
     if (!dwWidth)
@@ -773,14 +955,23 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
 
     if (!zooming || g_config.fullscreen)
     {
-        if (g_ddraw.render.width < g_ddraw.width)
+        int min_w = g_ddraw.width;
+        int min_h = g_ddraw.height;
+
+        /* a window may be smaller than the game resolution (min_window_scale), never zero-sized */
+        if (g_config.windowed && !g_config.fullscreen && g_ddraw.render.width && g_ddraw.render.height)
         {
-            g_ddraw.render.width = g_ddraw.width;
+            util_get_min_window_size(&min_w, &min_h);
         }
 
-        if (g_ddraw.render.height < g_ddraw.height)
+        if (g_ddraw.render.width < min_w)
         {
-            g_ddraw.render.height = g_ddraw.height;
+            g_ddraw.render.width = g_ddraw.render.width ? min_w : g_ddraw.width;
+        }
+
+        if (g_ddraw.render.height < min_h)
+        {
+            g_ddraw.render.height = g_ddraw.render.height ? min_h : g_ddraw.height;
         }
     }
 
@@ -919,103 +1110,7 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
         }
     }
 
-    g_ddraw.render.viewport.width = g_ddraw.render.width;
-    g_ddraw.render.viewport.height = g_ddraw.render.height;
-    g_ddraw.render.viewport.x = 0;
-    g_ddraw.render.viewport.y = 0;
-
-    if (g_config.boxing)
-    {
-        for (int i = 20; i-- > 1;)
-        {
-            if (g_ddraw.width * i <= g_ddraw.render.width && g_ddraw.height * i <= g_ddraw.render.height)
-            {
-                g_ddraw.render.viewport.width = i * g_ddraw.width;
-                g_ddraw.render.viewport.height = i * g_ddraw.height;
-                break;
-            }
-        }
-
-        g_ddraw.render.viewport.y = g_ddraw.render.height / 2 - g_ddraw.render.viewport.height / 2;
-        g_ddraw.render.viewport.x = g_ddraw.render.width / 2 - g_ddraw.render.viewport.width / 2;
-    }
-    else if (g_config.maintas)
-    {
-        double dst_ar;
-        double src_ar = (double)g_ddraw.render.height / g_ddraw.render.width;;
-
-        if (g_config.aspect_ratio[0])
-        {
-            char* e = &g_config.aspect_ratio[0];
-
-            DWORD cx = strtoul(e, &e, 0);
-            DWORD cy = strtoul(e + 1, &e, 0);
-
-            dst_ar = (double)cy / cx;
-        }
-        else
-        {
-            dst_ar = (double)g_ddraw.height / g_ddraw.width;
-        }
-
-        g_ddraw.render.viewport.width = g_ddraw.render.width;
-        g_ddraw.render.viewport.height = (int)round(dst_ar * g_ddraw.render.viewport.width);
-
-        if (src_ar < dst_ar)
-        {
-            g_ddraw.render.viewport.width =
-                (int)round(((double)g_ddraw.render.viewport.width / g_ddraw.render.viewport.height) * g_ddraw.render.height);
-
-            g_ddraw.render.viewport.height = g_ddraw.render.height;
-        }
-
-        g_ddraw.render.viewport.width = min(g_ddraw.render.viewport.width, g_ddraw.render.width);
-        g_ddraw.render.viewport.height = min(g_ddraw.render.viewport.height, g_ddraw.render.height);
-
-        g_ddraw.render.viewport.y = g_ddraw.render.height / 2 - g_ddraw.render.viewport.height / 2;
-        g_ddraw.render.viewport.x = g_ddraw.render.width / 2 - g_ddraw.render.viewport.width / 2;
-    }
-
-    g_ddraw.render.scale_w = ((float)g_ddraw.render.viewport.width / g_ddraw.width);
-    g_ddraw.render.scale_h = ((float)g_ddraw.render.viewport.height / g_ddraw.height);
-    g_ddraw.render.unscale_w = ((float)g_ddraw.width / g_ddraw.render.viewport.width);
-    g_ddraw.render.unscale_h = ((float)g_ddraw.height / g_ddraw.render.viewport.height);
-
-    /* Hack for games that require the cursor to be in the exact center of the screen (Worms 2 / Atlantis) */
-    if (g_config.center_cursor_fix)
-    {
-        g_ddraw.mouse.scale_x = ((float)(g_ddraw.render.viewport.width) / (g_ddraw.width));
-        g_ddraw.mouse.scale_y = ((float)(g_ddraw.render.viewport.height) / (g_ddraw.height));
-        g_ddraw.mouse.unscale_x = ((float)(g_ddraw.width) / (g_ddraw.render.viewport.width));
-        g_ddraw.mouse.unscale_y = ((float)(g_ddraw.height) / (g_ddraw.render.viewport.height));
-    }
-    else
-    {
-        g_ddraw.mouse.scale_x = ((float)(g_ddraw.render.viewport.width - 1) / (g_ddraw.width - 1));
-        g_ddraw.mouse.scale_y = ((float)(g_ddraw.render.viewport.height - 1) / (g_ddraw.height - 1));
-        g_ddraw.mouse.unscale_x = ((float)(g_ddraw.width - 1) / (g_ddraw.render.viewport.width - 1));
-        g_ddraw.mouse.unscale_y = ((float)(g_ddraw.height - 1) / (g_ddraw.render.viewport.height - 1));
-    }
-
-    g_ddraw.mouse.x_adjust = g_ddraw.render.viewport.x;
-    g_ddraw.mouse.y_adjust = g_ddraw.render.viewport.y;
-
-    if (g_config.lock_mouse_top_left)
-    {
-        g_ddraw.mouse.x_adjust = 0;
-        g_ddraw.mouse.y_adjust = 0;
-    }
-
-    g_ddraw.mouse.rc.left = g_ddraw.mouse.x_adjust;
-    g_ddraw.mouse.rc.top = g_ddraw.mouse.y_adjust;
-    g_ddraw.mouse.rc.right = g_ddraw.width + g_ddraw.mouse.x_adjust;
-    g_ddraw.mouse.rc.bottom = g_ddraw.height + g_ddraw.mouse.y_adjust;
-
-    if (g_config.adjmouse)
-    {
-        g_ddraw.mouse.rc.right = g_ddraw.render.viewport.width + g_ddraw.mouse.x_adjust;
-        g_ddraw.mouse.rc.bottom = g_ddraw.render.viewport.height + g_ddraw.mouse.y_adjust;
-    }
+    dd_calc_viewport();
 
     if (nonexclusive || (g_config.nonexclusive && !g_config.windowed && g_ddraw.renderer == ogl_render_main))
     {

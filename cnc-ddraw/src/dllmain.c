@@ -1,3 +1,4 @@
+#include "cm_text.h"
 #include <windows.h>
 #include "ddraw.h"
 #include <stdio.h>
@@ -47,6 +48,7 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
 #endif
 
         cfg_load();
+        cm_text_init();   /* CM0102 build: sharp text hook */
 
         PVOID(WINAPI * add_handler)(ULONG, PVECTORED_EXCEPTION_HANDLER) =
             (void*)real_GetProcAddress(GetModuleHandleA("Kernel32.dll"), "AddVectoredExceptionHandler");

@@ -816,6 +816,18 @@ BOOL util_unadjust_window_rect(LPRECT prc, DWORD dwStyle, BOOL fMenu, DWORD dwEx
     return fRc;
 }
 
+/* smallest client size in windowed mode: min_window_scale percent of the game resolution (10-100) */
+void util_get_min_window_size(int* width, int* height)
+{
+    int pct = g_config.min_window_scale;
+
+    if (pct < 10) pct = 10;
+    if (pct > 100) pct = 100;
+
+    *width = max(1, (int)(g_ddraw.width * pct / 100));
+    *height = max(1, (int)(g_ddraw.height * pct / 100));
+}
+
 void util_set_window_rect(int x, int y, int width, int height, UINT flags)
 {
     if (g_config.windowed)
@@ -903,7 +915,9 @@ BOOL CALLBACK util_enum_child_proc(HWND hwnd, LPARAM lparam)
         dbg_dump_wnd_styles(style, exstyle);
 #endif
 
-        if (parent != g_ddraw.hwnd || size.right <= 1 || size.bottom <= 1 || _strcmpi(class_name, "Edit") == 0)
+        /* CM0102 build: skip the OpenGL surface window (render_ogl.c) */
+        if (parent != g_ddraw.hwnd || size.right <= 1 || size.bottom <= 1 || _strcmpi(class_name, "Edit") == 0 ||
+            strcmp(class_name, "cnc_ddraw_cm_surface") == 0)
             return TRUE;
 
         if (g_config.fixchilds == FIX_CHILDS_DETECT_HIDE ||
