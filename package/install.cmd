@@ -1,5 +1,5 @@
 @echo off
-rem CM 01/02 Scale To Fit: install (asks for admin rights, the game folder needs them)
+rem CM 01/02 Scale To Fit: install the scaling and/or the freeze fix (asks for admin rights, the game folder needs them)
 net session >nul 2>&1
 if errorlevel 1 (
   powershell -NoProfile -Command "Start-Process -Verb RunAs -FilePath '%~f0'"

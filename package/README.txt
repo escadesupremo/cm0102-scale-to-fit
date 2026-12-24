@@ -1,8 +1,9 @@
-CM 01/02 Scale To Fit 1.0.1
+CM 01/02 Scale To Fit 1.1.0
 ===========================
 
 Championship Manager 01/02 in a window you can resize, with sharp text at
-any size.
+any size. Plus a fix for the long freeze on the days a season's player
+stats are archived. Install both, or either one.
 
 What it does
   The game opens in an 800x600 window that you can resize: drag an edge or
@@ -17,26 +18,43 @@ What it does
     for the title banners), so it stays crisp instead of being stretched
     with the picture.
 
+The freeze fix
+  On the days a season's player stats are archived (around 20 June,
+  18 July and 27 August, depending on the leagues you run) the game sits on
+  "Processing, Please Wait" for minutes, and can look crashed. It reopens
+  its "player stats history.tmp" file once for every record, and Windows
+  Defender holds up each reopen. The fix keeps the file open while that
+  archive runs. The game writes exactly the same data; it just stops
+  reopening the file thousands of times.
+  Measured on the same save (27 to 29 August): 237 s before, 15 s after.
+
 What you need
   - Championship Manager 01/02 patched to 3.9.68 (the free official release
     is 3.9.68). Other versions: the scaling works, the sharp text stays off.
+  - For the freeze fix: a cm0102.exe patched with the CM0102 Patcher (the
+    community patcher most players use; the fix goes into the space it adds
+    to the exe). The installer checks every byte it changes first. If the
+    fix doesn't fit your exe, it says so and installs only the scaling.
   - Windows 10 or 11 (tested on Windows 11).
   - A graphics card with OpenGL 3.0 or newer (any PC from the last ten years
     or so). Without it the window still scales, without FSR or sharp text.
   - Administrator rights, because the game folder is usually in
     Program Files. The installer asks for them.
-  Nothing else: no fonts to install, and cm0102.exe is not changed.
+  Nothing else: no fonts to install. The scaling doesn't change cm0102.exe;
+  the freeze fix does (a copy of the exe is kept first).
 
 Install
   1. Exit the game.
   2. Double-click install.cmd and say Yes to the admin prompt.
      It finds the game in the usual folders, or in the folder you unpacked
      this into. If it can't, it asks you to pick the folder with cm0102.exe.
-  3. Start the game as usual.
+  3. Pick what to install: 1 = both, 2 = scaling only, 3 = freeze fix only.
+  4. Start the game as usual.
 
 Remove
-  Double-click uninstall.cmd. If another ddraw.dll was there before, it is
-  put back.
+  Double-click uninstall.cmd and pick what to remove, the same way. If
+  another ddraw.dll was there before, it is put back. Removing the freeze
+  fix puts cm0102.exe back exactly as it was.
 
 Good to know
   - For the window to scale, the game must be on Game Settings > Screen Mode
@@ -44,7 +62,9 @@ Good to know
     window. Uninstall sets it back to Windowed. If you switch to Windowed
     in-game while this is installed, the picture stops scaling: switch it
     back to Full.
-  - The installer keeps a copy of your game settings as game.cfg.before-scale.
+  - The installer keeps a copy of your game settings as game.cfg.before-scale,
+    and of cm0102.exe (before the freeze fix) as cm0102.exe.histfix-backup.
+  - Your saves work with and without the freeze fix.
   - Maximize and Alt+Enter restart the renderer, so they take about 0.3 s.
     Dragging is live.
   - Text the scaler can't match exactly keeps the game's own pixels, so text
@@ -80,6 +100,11 @@ How it works
     HandelGothic). At start, the scaler reads every letter's outline through
     the game's own font engine and makes TrueType fonts from them in memory,
     used only inside the game. No font file is written or installed.
+  The freeze fix changes 16 places in cm0102.exe: the call to the archive
+  loop and the file opens and closes it uses go through a small piece of
+  code that keeps "player stats history.tmp" open while the loop runs.
+  freeze-fix.json lists every place with the bytes it must have before and
+  the bytes it gets.
 
 Source, issues and release notes
   https://github.com/escadesupremo/cm0102-scale-to-fit

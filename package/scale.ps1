@@ -1,10 +1,12 @@
-# CM 01/02 Scale To Fit: installs/removes the scaler and switches the game's Screen Mode.
-#   scale.ps1 install|uninstall|status [GameFolder]
-# Without a game folder it looks in the folder this package is in, then in the usual install
-# folders, and asks if it finds none.
+# CM 01/02 Scale To Fit: installs/removes the scaler (ddraw.dll + Screen Mode Full) and the
+# freeze fix (a patch to cm0102.exe), together or one of them.
+#   scale.ps1 install|uninstall|status [GameFolder] [-Parts both|scaler|freezefix]
+# Without -Parts, install and uninstall ask. Without a game folder it looks in the folder this
+# package is in, then in the usual install folders, and asks if it finds none.
 param(
     [Parameter(Mandatory = $true)][ValidateSet('install', 'uninstall', 'status')][string]$Action,
-    [string]$GameDir = ''
+    [string]$GameDir = '',
+    [ValidateSet('', 'both', 'scaler', 'freezefix')][string]$Parts = ''
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -46,6 +48,8 @@ $shd    = Join-Path $GameDir 'Shaders'
 $ourDll = (Get-FileHash (Join-Path $src 'ddraw.dll') -Algorithm SHA256).Hash
 $mark   = Join-Path $GameDir 'ddraw.scale-to-fit'   # written on install: the DLL here is ours
 
+# ------------------------------------------------------------------ scaler
+
 # game.cfg: the dword at offset 4 holds the options; bit 0x8 = Screen Mode Full, bit 0x10 = Windowed
 function Get-Mode {
     $b = [IO.File]::ReadAllBytes($cfg)
@@ -70,19 +74,10 @@ function Test-Ours {
     (Test-Path $mark) -and ((Get-Content $mark -ErrorAction SilentlyContinue | Select-Object -First 1) -eq $h)
 }
 
-if (-not (Test-Path $cfg)) { Fail "game.cfg not found in $GameDir - start the game once first, then run this again" }
-
-Write-Host "Game folder : $GameDir"
-Write-Host ("Scaler      : " + $(if (Test-Installed) { 'installed' } elseif (Test-Ours) { 'installed (older build - run install.cmd to update)' } elseif (Test-Path $dll) { 'not installed (there is another ddraw.dll)' } else { 'not installed' }))
-Write-Host ("Screen Mode : " + (Get-Mode))
-if ($Action -eq 'status') { exit 0 }
-
-if (Get-Process -Name cm0102 -ErrorAction SilentlyContinue) { Fail 'The game is running. Exit Championship Manager first, then run this again.' }
-
-if ($Action -eq 'install') {
+function Install-Scaler {
     if ((Test-Path $dll) -and -not (Test-Ours)) {
         Copy-Item $dll "$dll.before-scale" -Force
-        Write-Host 'Kept the ddraw.dll that was there as ddraw.dll.before-scale'
+        Write-Host '  Kept the ddraw.dll that was there as ddraw.dll.before-scale'
         if (Test-Path $ini) { Copy-Item $ini "$ini.before-scale" -Force }
     }
     if (-not (Test-Path "$cfg.before-scale")) { Copy-Item $cfg "$cfg.before-scale" }
@@ -91,30 +86,177 @@ if ($Action -eq 'install') {
     Copy-Item (Join-Path $src 'Shaders') $GameDir -Recurse -Force
     Set-Content -Path $mark -Value $ourDll -Encoding ASCII
     Set-Mode 'Full'
-    if (-not (Test-Installed) -or (Get-Mode) -ne 'Full') { Fail 'Install did not verify.' }
-    Write-Host ''
-    Write-Host 'Done. Start the game as usual: it opens in an 800x600 window.' -ForegroundColor Green
-    Write-Host 'Drag an edge or corner to resize it, or click Maximize. Alt+Enter = full screen.'
+    if (-not (Test-Installed) -or (Get-Mode) -ne 'Full') { Fail 'The scaler install did not verify.' }
+    Write-Host '  Scaling installed (Screen Mode set to Full).' -ForegroundColor Green
 }
-else {
-    if (Test-Ours) {
-        Remove-Item $dll -Force
-        if (Test-Path $ini) { Remove-Item $ini -Force }
-        # only the shader files this package put there; folders are removed when left empty
-        foreach ($f in Get-ChildItem (Join-Path $src 'Shaders') -Recurse -File) {
-            $rel = $f.FullName.Substring((Join-Path $src 'Shaders').Length).TrimStart('\')
-            $p = Join-Path $shd $rel
-            if (Test-Path $p) { Remove-Item $p -Force }
-        }
-        foreach ($d in @((Join-Path $shd 'interpolation'), $shd)) {
-            if ((Test-Path $d) -and -not (Get-ChildItem $d -Force)) { Remove-Item $d -Force }
-        }
-        if (Test-Path $mark) { Remove-Item $mark -Force }
-        if (Test-Path "$dll.before-scale") { Move-Item "$dll.before-scale" $dll -Force; Write-Host 'Put back the earlier ddraw.dll' }
-        if (Test-Path "$ini.before-scale") { Move-Item "$ini.before-scale" $ini -Force }
+
+function Remove-Scaler {
+    if (-not (Test-Ours)) { Write-Host '  The scaler is not installed here; leaving any ddraw files alone.'; return }
+    Remove-Item $dll -Force
+    if (Test-Path $ini) { Remove-Item $ini -Force }
+    # only the shader files this package put there; folders are removed when left empty
+    foreach ($f in Get-ChildItem (Join-Path $src 'Shaders') -Recurse -File) {
+        $rel = $f.FullName.Substring((Join-Path $src 'Shaders').Length).TrimStart('\')
+        $p = Join-Path $shd $rel
+        if (Test-Path $p) { Remove-Item $p -Force }
     }
-    else { Write-Host 'The scaler is not installed here; leaving any ddraw files alone.' }
+    foreach ($d in @((Join-Path $shd 'interpolation'), $shd)) {
+        if ((Test-Path $d) -and -not (Get-ChildItem $d -Force)) { Remove-Item $d -Force }
+    }
+    if (Test-Path $mark) { Remove-Item $mark -Force }
+    if (Test-Path "$dll.before-scale") { Move-Item "$dll.before-scale" $dll -Force; Write-Host '  Put back the earlier ddraw.dll' }
+    if (Test-Path "$ini.before-scale") { Move-Item "$ini.before-scale" $ini -Force }
     Set-Mode 'Windowed'
-    Write-Host ''
-    Write-Host 'Removed. The game is back to its own 800x600 window (Screen Mode: Windowed).' -ForegroundColor Green
+    Write-Host '  Scaling removed (Screen Mode back to Windowed).' -ForegroundColor Green
 }
+
+# ------------------------------------------------------------------ freeze fix
+# freeze-fix.json (written by freeze-fix\histfix.py): 16 places in cm0102.exe, each with the
+# bytes it must have now and the bytes the fix puts there. All 16 must match before anything
+# is written, so any exe it wasn't made for is left alone.
+
+$fixTable = Get-Content (Join-Path $here 'freeze-fix.json') -Raw | ConvertFrom-Json
+function ConvertFrom-Hex([string]$h) {
+    $b = New-Object byte[] ($h.Length / 2)
+    for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($h.Substring(2 * $i, 2), 16) }
+    , $b
+}
+$fixPatches = @(foreach ($e in $fixTable.patches) {
+    [pscustomobject]@{ va = [int64]$e.va; old = (ConvertFrom-Hex $e.old); new = (ConvertFrom-Hex $e.new) }
+})
+
+# file offset of each patch place, or $null if the exe has no file data there
+function Get-FixOffsets([byte[]]$d) {
+    if ($d.Length -lt 0x400 -or $d[0] -ne 0x4D -or $d[1] -ne 0x5A) { return $null }
+    $pe = [BitConverter]::ToInt32($d, 0x3C)
+    if ($pe -lt 0 -or $pe + 0x100 -gt $d.Length -or [BitConverter]::ToUInt32($d, $pe) -ne 0x4550) { return $null }
+    $nsec = [BitConverter]::ToUInt16($d, $pe + 6)
+    $opt = [BitConverter]::ToUInt16($d, $pe + 20)
+    $base = [int64][BitConverter]::ToUInt32($d, $pe + 52)
+    $secs = @(for ($i = 0; $i -lt $nsec; $i++) {
+        $o = $pe + 24 + $opt + 40 * $i
+        [pscustomobject]@{ va = $base + [BitConverter]::ToUInt32($d, $o + 12)
+                           rsize = [int64][BitConverter]::ToUInt32($d, $o + 16)
+                           rptr = [int64][BitConverter]::ToUInt32($d, $o + 20) }
+    })
+    $offs = @()
+    foreach ($p in $fixPatches) {
+        $off = $null
+        foreach ($s in $secs) {
+            if ($p.va -ge $s.va -and $p.va + $p.old.Length -le $s.va + $s.rsize) {
+                $o = $s.rptr + ($p.va - $s.va)
+                if ($o + $p.old.Length -le $d.Length) { $off = $o }
+                break
+            }
+        }
+        if ($null -eq $off) { return $null }
+        $offs += $off
+    }
+    , $offs
+}
+function Test-BytesAt([byte[]]$d, [int64]$off, [byte[]]$b) {
+    for ($i = 0; $i -lt $b.Length; $i++) { if ($d[$off + $i] -ne $b[$i]) { return $false } }
+    $true
+}
+# 'original', 'patched', 'mixed' or 'foreign'
+function Get-FixState([byte[]]$d) {
+    $offs = Get-FixOffsets $d
+    if ($null -eq $offs) { return 'foreign' }
+    $o = 0; $p = 0
+    for ($i = 0; $i -lt $fixPatches.Count; $i++) {
+        if (Test-BytesAt $d $offs[$i] $fixPatches[$i].old) { $o++ }
+        elseif (Test-BytesAt $d $offs[$i] $fixPatches[$i].new) { $p++ }
+        else { return 'foreign' }
+    }
+    if ($p -eq 0) { 'original' } elseif ($o -eq 0) { 'patched' } else { 'mixed' }
+}
+function Get-FixText($st) {
+    switch ($st) {
+        'patched'  { 'installed' }
+        'original' { 'not installed' }
+        'mixed'    { 'partly applied - put cm0102.exe.histfix-backup back as cm0102.exe' }
+        default    { "can't be used with this cm0102.exe (it needs 3.9.68 patched with the CM0102 Patcher)" }
+    }
+}
+
+function Set-FreezeFix([bool]$apply) {
+    $d = [IO.File]::ReadAllBytes($exe)
+    $st = Get-FixState $d
+    if ($apply -and $st -eq 'patched') { Write-Host '  Freeze fix already installed.'; return }
+    if (-not $apply -and $st -eq 'original') { Write-Host '  Freeze fix not installed; nothing to remove.'; return }
+    if ($st -ne $(if ($apply) { 'original' } else { 'patched' })) { Write-Host "  Freeze fix: $(Get-FixText $st). Left alone." -ForegroundColor Yellow; return }
+
+    $bak = "$exe.histfix-backup"
+    if ($apply -and -not (Test-Path $bak)) { Copy-Item $exe $bak; Write-Host '  Kept a copy of cm0102.exe as cm0102.exe.histfix-backup' }
+    $offs = Get-FixOffsets $d
+    for ($i = 0; $i -lt $fixPatches.Count; $i++) {
+        $b = if ($apply) { $fixPatches[$i].new } else { $fixPatches[$i].old }
+        [Array]::Copy($b, 0, $d, $offs[$i], $b.Length)
+    }
+    $tmp = "$exe.histfix-tmp"
+    [IO.File]::WriteAllBytes($tmp, $d)
+    Move-Item $tmp $exe -Force
+    $now = Get-FixState ([IO.File]::ReadAllBytes($exe))
+    if ($now -ne $(if ($apply) { 'patched' } else { 'original' })) { Fail "The freeze fix did not verify (cm0102.exe is now: $(Get-FixText $now))." }
+    if ($apply) { Write-Host '  Freeze fix installed.' -ForegroundColor Green }
+    else { Write-Host '  Freeze fix removed (cm0102.exe is back as it was).' -ForegroundColor Green }
+}
+
+# ------------------------------------------------------------------ main
+
+# a running game keeps cm0102.exe (and its ddraw.dll) open; a file nobody holds opens exclusively
+function Test-InUse($path) {
+    if (-not (Test-Path $path)) { return $false }
+    try { $f = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None'); $f.Close(); $false }
+    catch [System.IO.IOException] { $true }
+    catch { $false }
+}
+
+if (-not (Test-Path $cfg)) { Fail "game.cfg not found in $GameDir - start the game once first, then run this again" }
+
+$fixState = Get-FixState ([IO.File]::ReadAllBytes($exe))
+$fixFits = $fixState -eq 'original' -or $fixState -eq 'patched'
+Write-Host "Game folder : $GameDir"
+Write-Host ("Scaling     : " + $(if (Test-Installed) { 'installed' } elseif (Test-Ours) { 'installed (older build - install again to update)' } elseif (Test-Path $dll) { 'not installed (there is another ddraw.dll)' } else { 'not installed' }))
+Write-Host ("Screen Mode : " + (Get-Mode))
+Write-Host ("Freeze fix  : " + (Get-FixText $fixState))
+if ($Action -eq 'status') { exit 0 }
+
+if ((Test-InUse $exe) -or (Test-InUse $dll)) { Fail 'The game is running. Exit Championship Manager first, then run this again.' }
+
+if (-not $Parts) {
+    if (-not $fixFits) {
+        $Parts = 'scaler'
+        if ($Action -eq 'install') { Write-Host ''; Write-Host 'The freeze fix does not fit this cm0102.exe, so only the scaling is installed.' -ForegroundColor Yellow }
+    }
+    else {
+        $verb = if ($Action -eq 'install') { 'install' } else { 'remove' }
+        Write-Host ''
+        Write-Host "What do you want to $($verb)?"
+        Write-Host '  [1] Both: scaling and the freeze fix'
+        Write-Host '  [2] Scaling only'
+        Write-Host '  [3] Freeze fix only'
+        $k = Read-Host 'Press 1, 2 or 3, then Enter'
+        switch ($k.Trim()) {
+            '1' { $Parts = 'both' }
+            '2' { $Parts = 'scaler' }
+            '3' { $Parts = 'freezefix' }
+            default { Write-Host 'Nothing changed.'; exit 0 }
+        }
+    }
+}
+
+Write-Host ''
+if ($Parts -eq 'both' -or $Parts -eq 'scaler') {
+    if ($Action -eq 'install') { Install-Scaler } else { Remove-Scaler }
+}
+if ($Parts -eq 'both' -or $Parts -eq 'freezefix') {
+    Set-FreezeFix ($Action -eq 'install')
+}
+
+Write-Host ''
+if ($Action -eq 'install') {
+    Write-Host 'Done. Start the game as usual.' -ForegroundColor Green
+    if (Test-Installed) { Write-Host 'It opens in an 800x600 window: drag an edge or corner to resize it, or click Maximize. Alt+Enter = full screen.' }
+}
+else { Write-Host 'Done.' -ForegroundColor Green }

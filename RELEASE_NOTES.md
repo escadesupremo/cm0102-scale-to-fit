@@ -1,3 +1,15 @@
+# CM 01/02 Scale To Fit 1.1.0
+
+## New
+
+- **The freeze fix is included.** On the days a season's player stats are archived (around 20 June, 18 July and 27 August) the game could sit on "Processing, Please Wait" for minutes. Those days now take seconds (same save, 27 to 29 August: 237 s before, 15 s after). The game writes exactly the same data; it just stops reopening its stats file once per record.
+- **One installer for both.** `install.cmd` asks: both, scaling only, or freeze fix only. `uninstall.cmd` asks the same way.
+- The freeze fix needs a `cm0102.exe` patched with the CM0102 Patcher, which most players use. The installer checks all 16 places it changes first. On any other exe it says so and installs only the scaling.
+- Removing the freeze fix puts `cm0102.exe` back byte for byte. A copy of the exe is also kept as `cm0102.exe.histfix-backup`.
+- The installer now tells that the game is running by whether its files are in use, so another copy of the game running elsewhere no longer blocks it.
+
+The scaling and sharp text are the same as in 1.0.1.
+
 # CM 01/02 Scale To Fit 1.0.1
 
 ## Fixed
