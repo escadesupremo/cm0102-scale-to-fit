@@ -1,4 +1,5 @@
 #include "cm_text.h"
+#include "cm_mode.h"
 #include <windows.h>
 #include "ddraw.h"
 #include <stdio.h>
@@ -48,6 +49,7 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
 #endif
 
         cfg_load();
+        cm_mode_init();   /* CM0102 build: Screen Mode Windowed scales too */
         cm_text_init();   /* CM0102 build: sharp text hook */
 
         PVOID(WINAPI * add_handler)(ULONG, PVECTORED_EXCEPTION_HANDLER) =

@@ -111,9 +111,12 @@ function Remove-Scaler {
 }
 
 # ------------------------------------------------------------------ freeze fix
-# freeze-fix.json (written by freeze-fix\histfix.py): 16 places in cm0102.exe, each with the
-# bytes it must have now and the bytes the fix puts there. All 16 must match before anything
-# is written, so any exe it wasn't made for is left alone.
+# freeze-fix.json (written by freeze-fix\histfix.py) has one table per kind of cm0102.exe
+# (3.9.68 patched with the CM0102 Patcher, and 3.9.68 as released): the places the fix changes,
+# each with the bytes it must have now and the bytes the fix puts there. Every place must match
+# before anything is written, so any exe it wasn't made for is left alone. Places marked
+# keep_if_used (two section sizes in the PE header) count either way, and are only put back on
+# removal while nothing else has code in that free space.
 
 $fixTable = Get-Content (Join-Path $here 'freeze-fix.json') -Raw | ConvertFrom-Json
 function ConvertFrom-Hex([string]$h) {
@@ -121,84 +124,111 @@ function ConvertFrom-Hex([string]$h) {
     for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($h.Substring(2 * $i, 2), 16) }
     , $b
 }
-$fixPatches = @(foreach ($e in $fixTable.patches) {
-    [pscustomobject]@{ va = [int64]$e.va; old = (ConvertFrom-Hex $e.old); new = (ConvertFrom-Hex $e.new) }
+$fixVariants = @(foreach ($v in $fixTable.variants) {
+    [pscustomobject]@{ name = $v.name; patches = @(foreach ($e in $v.patches) {
+        [pscustomobject]@{ va = [int64]$e.va; old = (ConvertFrom-Hex $e.old); new = (ConvertFrom-Hex $e.new)
+                           keep = $(if ($e.keep_if_used) { @([int64]$e.keep_if_used[0], [int64]$e.keep_if_used[1]) } else { $null }) }
+    }) }
 })
 
-# file offset of each patch place, or $null if the exe has no file data there
-function Get-FixOffsets([byte[]]$d) {
+# the exe's layout: image base, header size and sections, or $null if it isn't a PE file
+function Get-Layout([byte[]]$d) {
     if ($d.Length -lt 0x400 -or $d[0] -ne 0x4D -or $d[1] -ne 0x5A) { return $null }
     $pe = [BitConverter]::ToInt32($d, 0x3C)
     if ($pe -lt 0 -or $pe + 0x100 -gt $d.Length -or [BitConverter]::ToUInt32($d, $pe) -ne 0x4550) { return $null }
     $nsec = [BitConverter]::ToUInt16($d, $pe + 6)
     $opt = [BitConverter]::ToUInt16($d, $pe + 20)
     $base = [int64][BitConverter]::ToUInt32($d, $pe + 52)
+    if ($pe + 24 + $opt + 40 * $nsec -gt $d.Length) { return $null }
     $secs = @(for ($i = 0; $i -lt $nsec; $i++) {
         $o = $pe + 24 + $opt + 40 * $i
         [pscustomobject]@{ va = $base + [BitConverter]::ToUInt32($d, $o + 12)
                            rsize = [int64][BitConverter]::ToUInt32($d, $o + 16)
                            rptr = [int64][BitConverter]::ToUInt32($d, $o + 20) }
     })
-    $offs = @()
-    foreach ($p in $fixPatches) {
-        $off = $null
-        foreach ($s in $secs) {
-            if ($p.va -ge $s.va -and $p.va + $p.old.Length -le $s.va + $s.rsize) {
-                $o = $s.rptr + ($p.va - $s.va)
-                if ($o + $p.old.Length -le $d.Length) { $off = $o }
-                break
-            }
+    [pscustomobject]@{ base = $base; headers = [int64][BitConverter]::ToUInt32($d, $pe + 84); secs = $secs; len = $d.Length }
+}
+# file offset of n bytes at a VA (the PE header or a section's file data), or $null
+function Get-Off($L, [int64]$va, [int64]$n) {
+    $off = $null
+    if ($va -ge $L.base -and $va + $n -le $L.base + $L.headers) { $off = $va - $L.base }
+    else {
+        foreach ($s in $L.secs) {
+            if ($va -ge $s.va -and $va + $n -le $s.va + $s.rsize) { $off = $s.rptr + ($va - $s.va); break }
         }
-        if ($null -eq $off) { return $null }
-        $offs += $off
     }
-    , $offs
+    if ($null -ne $off -and $off + $n -le $L.len) { $off } else { $null }
 }
 function Test-BytesAt([byte[]]$d, [int64]$off, [byte[]]$b) {
     for ($i = 0; $i -lt $b.Length; $i++) { if ($d[$off + $i] -ne $b[$i]) { return $false } }
     $true
 }
-# 'original', 'patched', 'mixed' or 'foreign'
-function Get-FixState([byte[]]$d) {
-    $offs = Get-FixOffsets $d
-    if ($null -eq $offs) { return 'foreign' }
+# 'original', 'patched', 'mixed' or 'foreign' for one table
+function Get-VariantState([byte[]]$d, $L, $v) {
     $o = 0; $p = 0
-    for ($i = 0; $i -lt $fixPatches.Count; $i++) {
-        if (Test-BytesAt $d $offs[$i] $fixPatches[$i].old) { $o++ }
-        elseif (Test-BytesAt $d $offs[$i] $fixPatches[$i].new) { $p++ }
+    foreach ($e in $v.patches) {
+        $off = Get-Off $L $e.va $e.old.Length
+        if ($null -eq $off) { return 'foreign' }
+        if (Test-BytesAt $d $off $e.old) { if (-not $e.keep) { $o++ } }
+        elseif (Test-BytesAt $d $off $e.new) { if (-not $e.keep) { $p++ } }
         else { return 'foreign' }
     }
     if ($p -eq 0) { 'original' } elseif ($o -eq 0) { 'patched' } else { 'mixed' }
 }
-function Get-FixText($st) {
-    switch ($st) {
-        'patched'  { 'installed' }
+# .state ('original', 'patched', 'mixed' or 'foreign') and .variant (the table it is about)
+function Get-FixState([byte[]]$d) {
+    $L = Get-Layout $d
+    if ($null -ne $L) {
+        $found = @(foreach ($v in $fixVariants) { [pscustomobject]@{ state = (Get-VariantState $d $L $v); variant = $v } })
+        foreach ($want in 'patched', 'mixed', 'original') {
+            $f = $found | Where-Object { $_.state -eq $want } | Select-Object -First 1
+            if ($f) { return $f }
+        }
+    }
+    [pscustomobject]@{ state = 'foreign'; variant = $null }
+}
+function Get-FixText($fs) {
+    switch ($fs.state) {
+        'patched'  { "installed ($($fs.variant.name))" }
         'original' { 'not installed' }
         'mixed'    { 'partly applied - put cm0102.exe.histfix-backup back as cm0102.exe' }
-        default    { "can't be used with this cm0102.exe (it needs 3.9.68 patched with the CM0102 Patcher)" }
+        default    { "can't be used with this cm0102.exe (it needs version 3.9.68)" }
     }
 }
 
 function Set-FreezeFix([bool]$apply) {
     $d = [IO.File]::ReadAllBytes($exe)
-    $st = Get-FixState $d
-    if ($apply -and $st -eq 'patched') { Write-Host '  Freeze fix already installed.'; return }
-    if (-not $apply -and $st -eq 'original') { Write-Host '  Freeze fix not installed; nothing to remove.'; return }
-    if ($st -ne $(if ($apply) { 'original' } else { 'patched' })) { Write-Host "  Freeze fix: $(Get-FixText $st). Left alone." -ForegroundColor Yellow; return }
+    $fs = Get-FixState $d
+    if ($apply -and $fs.state -eq 'patched') { Write-Host '  Freeze fix already installed.'; return }
+    if (-not $apply -and $fs.state -eq 'original') { Write-Host '  Freeze fix not installed; nothing to remove.'; return }
+    if ($fs.state -ne $(if ($apply) { 'original' } else { 'patched' })) { Write-Host "  Freeze fix: $(Get-FixText $fs). Left alone." -ForegroundColor Yellow; return }
 
     $bak = "$exe.histfix-backup"
     if ($apply -and -not (Test-Path $bak)) { Copy-Item $exe $bak; Write-Host '  Kept a copy of cm0102.exe as cm0102.exe.histfix-backup' }
-    $offs = Get-FixOffsets $d
-    for ($i = 0; $i -lt $fixPatches.Count; $i++) {
-        $b = if ($apply) { $fixPatches[$i].new } else { $fixPatches[$i].old }
-        [Array]::Copy($b, 0, $d, $offs[$i], $b.Length)
+    $L = Get-Layout $d
+    $kept = $false
+    foreach ($e in $fs.variant.patches) {
+        if (-not $apply -and $e.keep) { continue }
+        $b = if ($apply) { $e.new } else { $e.old }
+        [Array]::Copy($b, 0, $d, (Get-Off $L $e.va $b.Length), $b.Length)
+    }
+    if (-not $apply) {
+        # the section sizes go back only while nothing else (e.g. the CM0102 Patcher) has code there
+        foreach ($e in @($fs.variant.patches | Where-Object { $_.keep })) {
+            $lo = Get-Off $L $e.keep[0] ($e.keep[1] - $e.keep[0])
+            $used = $false
+            for ($i = 0; $i -lt $e.keep[1] - $e.keep[0]; $i++) { if ($d[$lo + $i] -ne 0) { $used = $true; break } }
+            if ($used) { $kept = $true; continue }
+            [Array]::Copy($e.old, 0, $d, (Get-Off $L $e.va $e.old.Length), $e.old.Length)
+        }
     }
     $tmp = "$exe.histfix-tmp"
     [IO.File]::WriteAllBytes($tmp, $d)
     Move-Item $tmp $exe -Force
     $now = Get-FixState ([IO.File]::ReadAllBytes($exe))
-    if ($now -ne $(if ($apply) { 'patched' } else { 'original' })) { Fail "The freeze fix did not verify (cm0102.exe is now: $(Get-FixText $now))." }
+    if ($now.state -ne $(if ($apply) { 'patched' } else { 'original' })) { Fail "The freeze fix did not verify (cm0102.exe is now: $(Get-FixText $now))." }
     if ($apply) { Write-Host '  Freeze fix installed.' -ForegroundColor Green }
+    elseif ($kept) { Write-Host '  Freeze fix removed (two section sizes in the exe header stay as they are: other patches need them).' -ForegroundColor Green }
     else { Write-Host '  Freeze fix removed (cm0102.exe is back as it was).' -ForegroundColor Green }
 }
 
@@ -215,7 +245,7 @@ function Test-InUse($path) {
 if (-not (Test-Path $cfg)) { Fail "game.cfg not found in $GameDir - start the game once first, then run this again" }
 
 $fixState = Get-FixState ([IO.File]::ReadAllBytes($exe))
-$fixFits = $fixState -eq 'original' -or $fixState -eq 'patched'
+$fixFits = $fixState.state -eq 'original' -or $fixState.state -eq 'patched'
 Write-Host "Game folder : $GameDir"
 Write-Host ("Scaling     : " + $(if (Test-Installed) { 'installed' } elseif (Test-Ours) { 'installed (older build - install again to update)' } elseif (Test-Path $dll) { 'not installed (there is another ddraw.dll)' } else { 'not installed' }))
 Write-Host ("Screen Mode : " + (Get-Mode))

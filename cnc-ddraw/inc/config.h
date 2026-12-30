@@ -42,6 +42,7 @@ typedef struct CNCDDRAWCONFIG
     int min_window_scale;
     BOOL sharp_text;
     BOOL sharp_text_titles;
+    BOOL windowed_as_full;
     int d3d9_filter;
     int anti_aliased_fonts_min_size;
     int min_font_size;

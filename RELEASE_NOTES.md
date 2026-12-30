@@ -1,3 +1,15 @@
+# CM 01/02 Scale To Fit 1.2.0
+
+## New
+
+- **The window scales on Screen Mode Windowed too.** Before, picking Windowed in Game Settings left the picture unscaled in the top-left corner of a desktop-sized window. Now the window scales the same on Full and Windowed, and switching between them in-game keeps it scaled (3.9.68; on other versions Windowed works as before). `windowed_as_full=false` in `ddraw.ini` turns this off.
+- **The freeze fix also works on `cm0102.exe` 3.9.68 as released**, not only on exes patched with the CM0102 Patcher. The installer picks the right version of the fix for your exe.
+- On the exe as released, the fix's code goes into free space at the end of the exe's code, in a gap none of the CM0102 Patcher's options use. Running the Patcher later doesn't overwrite it. Still, the safe order is to remove the fix, patch, then install the fix again.
+- Removing the fix still puts `cm0102.exe` back byte for byte. One exception: if other code has been put into that free space since (for example by the Patcher), two section sizes in the exe's header stay enlarged, because that code needs them.
+- Exes that already have the 1.1.0 fix are recognised as installed; nothing changes for them.
+
+The sharp text is the same as in 1.0.1.
+
 # CM 01/02 Scale To Fit 1.1.0
 
 ## New

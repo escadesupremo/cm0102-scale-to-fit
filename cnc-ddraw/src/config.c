@@ -54,6 +54,7 @@ void cfg_load()
     GET_INT(g_config.min_window_scale, "min_window_scale", 100);
     GET_BOOL(g_config.sharp_text, "sharp_text", FALSE);
     GET_BOOL(g_config.sharp_text_titles, "sharp_text_titles", TRUE);
+    GET_BOOL(g_config.windowed_as_full, "windowed_as_full", TRUE);
     GET_INT(g_config.d3d9_filter, "d3d9_filter", FILTER_CUBIC);
     GET_INT(g_config.anti_aliased_fonts_min_size, "anti_aliased_fonts_min_size", 13);
     GET_INT(g_config.min_font_size, "min_font_size", 0);

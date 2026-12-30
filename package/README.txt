@@ -1,4 +1,4 @@
-CM 01/02 Scale To Fit 1.1.0
+CM 01/02 Scale To Fit 1.2.0
 ===========================
 
 Championship Manager 01/02 in a window you can resize, with sharp text at
@@ -31,10 +31,10 @@ The freeze fix
 What you need
   - Championship Manager 01/02 patched to 3.9.68 (the free official release
     is 3.9.68). Other versions: the scaling works, the sharp text stays off.
-  - For the freeze fix: a cm0102.exe patched with the CM0102 Patcher (the
-    community patcher most players use; the fix goes into the space it adds
-    to the exe). The installer checks every byte it changes first. If the
-    fix doesn't fit your exe, it says so and installs only the scaling.
+  - For the freeze fix: cm0102.exe 3.9.68, as released or patched with the
+    CM0102 Patcher (the community patcher most players use). The installer
+    checks every byte it changes first. If the fix doesn't fit your exe, it
+    says so and installs only the scaling.
   - Windows 10 or 11 (tested on Windows 11).
   - A graphics card with OpenGL 3.0 or newer (any PC from the last ten years
     or so). Without it the window still scales, without FSR or sharp text.
@@ -57,11 +57,10 @@ Remove
   fix puts cm0102.exe back exactly as it was.
 
 Good to know
-  - For the window to scale, the game must be on Game Settings > Screen Mode
-    > Full. The installer sets that for you, and the game still shows in a
-    window. Uninstall sets it back to Windowed. If you switch to Windowed
-    in-game while this is installed, the picture stops scaling: switch it
-    back to Full.
+  - The window scales on both Game Settings > Screen Mode settings, Full
+    and Windowed, and the game shows in a window either way. (On other
+    versions than 3.9.68, only on Full.) The installer sets Full, and
+    uninstall sets it back to Windowed.
   - The installer keeps a copy of your game settings as game.cfg.before-scale,
     and of cm0102.exe (before the freeze fix) as cm0102.exe.histfix-backup.
   - Your saves work with and without the freeze fix.
@@ -71,11 +70,15 @@ Good to know
     is never lost or doubled. If you pick the Traditional fonts in Game
     Settings, all text is left as the game draws it.
   - Updating from an earlier build: run install.cmd again.
+  - Running the CM0102 Patcher after installing the freeze fix: remove the
+    freeze fix first, then install it again after patching.
 
 Settings (ddraw.ini in the game folder, section [cm0102])
   min_window_scale=40      smallest window, percent of 800x600 (100 = stock)
   sharp_text=true          false = the game's own text, scaled with the picture
   sharp_text_titles=true   false = leave the title banners as the game draws them
+  windowed_as_full=true    false = Screen Mode Windowed doesn't scale, as in
+                           stock cnc-ddraw
   shader=Shaders\interpolation\fsr.glsl
                            the scaling filter. Shaders\interpolation\
                            catmull-rom-bilinear.glsl is softer.
@@ -95,6 +98,8 @@ How it works
     where each one went and what was under it. While that text is on screen
     exactly as the game drew it, it shows what was under it and draws the
     string again with TrueType at the window's size, after the FSR pass.
+  - Screen Mode Windowed: the scaler makes the game set its display up the
+    Full way on both settings, so the window scales either way.
   - The game's own fonts: the game keeps its fonts in a compressed format
     Windows can't read (Data\small.t2k = Eras, Data\large.t2k =
     HandelGothic). At start, the scaler reads every letter's outline through
@@ -103,8 +108,9 @@ How it works
   The freeze fix changes 16 places in cm0102.exe: the call to the archive
   loop and the file opens and closes it uses go through a small piece of
   code that keeps "player stats history.tmp" open while the loop runs.
-  freeze-fix.json lists every place with the bytes it must have before and
-  the bytes it gets.
+  On the exe as released, two section sizes in the exe's header grow as
+  well, so Windows loads that code. freeze-fix.json lists every place, for
+  each kind of exe, with the bytes it must have before and the bytes it gets.
 
 Source, issues and release notes
   https://github.com/escadesupremo/cm0102-scale-to-fit

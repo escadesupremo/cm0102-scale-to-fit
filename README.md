@@ -27,7 +27,7 @@ Screenshots are from the free 3.9.68 game with a data update. The background pic
 
 ## Download and install
 
-1. Download `CM0102-Scale-To-Fit-1.1.0.zip` from [Releases](../../releases) and unpack it anywhere.
+1. Download `CM0102-Scale-To-Fit-1.2.0.zip` from [Releases](../../releases) and unpack it anywhere.
 2. Exit the game.
 3. Double-click `install.cmd` and say Yes to the admin prompt. It finds the game in the usual folders, or asks you to pick the folder with `cm0102.exe`.
 4. Pick what to install: `1` both, `2` scaling only, `3` freeze fix only.
@@ -40,12 +40,12 @@ Command line: `scale.ps1 install|uninstall|status ["game folder"] [-Parts both|s
 ## Requirements
 
 - Championship Manager 01/02 **3.9.68** (the free official release). On other versions the scaling works and the sharp text stays off.
-- For the freeze fix: a `cm0102.exe` patched with the **CM0102 Patcher**, the community patcher most players use. The fix's code goes into the `.nick` section that patcher adds. The installer checks all 16 places it changes before writing anything. On any other exe it says so and installs only the scaling.
+- For the freeze fix: `cm0102.exe` **3.9.68**, as released or patched with the **CM0102 Patcher**, the community patcher most players use. The installer checks every place it changes before writing anything. On any other exe it says so and installs only the scaling.
 - Windows 10 or 11 (tested on Windows 11).
 - OpenGL 3.0 or newer. Without it the window still scales, without FSR or sharp text.
 - Administrator rights for the game folder (the installer asks).
 
-The game must be on *Game Settings > Screen Mode > Full* for the window to scale. The installer sets that and keeps a copy of your `game.cfg`; the game still shows in a window.
+The window scales on both *Game Settings > Screen Mode* settings, Full and Windowed (on other versions than 3.9.68, only on Full). The installer sets Full and keeps a copy of your `game.cfg`; either way the game shows in a window.
 
 ## Settings
 
@@ -56,6 +56,7 @@ In `ddraw.ini` in the game folder, section `[cm0102]`:
 | `min_window_scale` | `40` | Smallest window, in percent of 800x600 (100 = stock cnc-ddraw) |
 | `sharp_text` | `true` | `false` = the game's own text, scaled with the picture |
 | `sharp_text_titles` | `true` | `false` = title banners as the game draws them |
+| `windowed_as_full` | `true` | `false` = Screen Mode Windowed doesn't scale, as in stock cnc-ddraw |
 | `shader` | `Shaders\interpolation\fsr.glsl` | `Shaders\interpolation\catmull-rom-bilinear.glsl` is softer |
 
 Everything else in `ddraw.ini` is [cnc-ddraw's own settings](https://github.com/FunkyFr3sh/cnc-ddraw).
@@ -73,6 +74,10 @@ It is [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 7.1.0.0, an open-sour
   - After the FSR pass, the string is drawn again with TrueType at window resolution. Size and baseline are fitted from the game's own glyph boxes.
   - Text it can't match exactly keeps the game's pixels, so text is never lost or doubled.
   - Typing boxes keep their cursor, and title banners get the game's soft drop shadow, remade at the new size.
+- **Screen Mode Windowed scales too** ([`cm_mode.c`](cnc-ddraw/src/cm_mode.c)).
+  - On Windowed, the game sets its window up itself and asks for a desktop-sized display mode, so cnc-ddraw shows the picture unscaled in a corner.
+  - A 5-byte detour on the game's display setup (0x5E2620 in 3.9.68, checked byte for byte first) passes it "fullscreen" every time. The game then runs its Full path, and cnc-ddraw turns that into the scaling window as usual.
+  - The setting in `game.cfg` is left alone.
 - **The game's own fonts** ([`cm_fonts.c`](cnc-ddraw/src/cm_fonts.c)).
   - The game keeps its Bitstream fonts in T2K-compressed sfnt files (`Data\small.t2k`, `Data\large.t2k`) that Windows can't read.
   - At the first string, the scaler reads every glyph's outline through the T2K engine inside `cm0102.exe`, on the game's thread. It writes them into a TrueType font in memory, with the file's own cmap, metrics and kerning.
@@ -81,10 +86,11 @@ It is [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 7.1.0.0, an open-sour
 - **The freeze fix** ([`freeze-fix/histfix.py`](freeze-fix/histfix.py)).
   - At a season's end the game archives every player's season stats into `player stats history.tmp` (the loop at 0x7C1350, called from 0x5D5E74).
   - Its file list class reopens and closes that file for every record. Windows Defender makes each reopen of a just-written file wait about 13 ms, so thousands of records add up to minutes.
-  - The fix sends the loop's call and the 14 `fopen`/`fclose` calls in that class (0x58E2A0-0x58F460) through 352 bytes of code at 0xFE0000.
+  - The fix sends the loop's call and the 14 `fopen`/`fclose` calls in that class (0x58E2A0-0x58F460) through 352 bytes of code.
+  - Where that code goes depends on the exe. With the CM0102 Patcher it goes into the `.nick` section that patcher adds (0xFE0000). On the exe as released it goes into the free end of `.text` (0x966680, a gap no Patcher option writes to), and its variables into the unused end of `.data` (0xDE4800). There, the PE header's sizes of `.text` and `.data` grow to the page end (the values the Patcher also sets), so Windows loads the code.
   - While the loop runs, opening the same file returns the already open handle, positioned as a fresh open would be, and closing it only flushes. Afterwards the file is closed once.
   - Outside the loop both hooks go straight to the game's own functions.
-  - `histfix.py` holds the code as assembly and writes [`package/freeze-fix.json`](package/freeze-fix.json): every place, with the bytes it must have before and the bytes it gets. The installer applies that table.
+  - `histfix.py` holds the code as assembly and writes [`package/freeze-fix.json`](package/freeze-fix.json): one table per kind of exe, listing every place with the bytes it must have before and the bytes it gets. The installer applies the table that fits.
 
 ## Building
 
